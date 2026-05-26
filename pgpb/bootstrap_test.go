@@ -142,6 +142,60 @@ func TestBootstrapFunctions(t *testing.T) {
 		}
 	})
 
+	t.Run("text = json equality operator", func(t *testing.T) {
+		// PB generates JOINs like: roles.id (text) = users.role (json)
+		// PostgreSQL has no built-in = operator for (text, json).
+		// Our custom operator extracts the JSON scalar as unquoted text.
+
+		// Direct operator test
+		var matches bool
+		err := testDB.QueryRow(`SELECT 'role1'::text = '"role1"'::json`).Scan(&matches)
+		if err != nil {
+			t.Fatalf("text = json operator failed: %v", err)
+		}
+		if !matches {
+			t.Error("text = json should match for equal scalar values")
+		}
+
+		// Commutator: json = text
+		err = testDB.QueryRow(`SELECT '"role1"'::json = 'role1'::text`).Scan(&matches)
+		if err != nil {
+			t.Fatalf("json = text operator failed: %v", err)
+		}
+		if !matches {
+			t.Error("json = text should match for equal scalar values")
+		}
+
+		// Non-match
+		err = testDB.QueryRow(`SELECT 'role1'::text = '"role2"'::json`).Scan(&matches)
+		if err != nil {
+			t.Fatalf("text = json non-match failed: %v", err)
+		}
+		if matches {
+			t.Error("text = json should not match for different values")
+		}
+
+		// JOIN simulation (the actual PB pattern)
+		testDB.Exec(`CREATE TABLE IF NOT EXISTS _test_roles (id TEXT PRIMARY KEY)`)
+		testDB.Exec(`CREATE TABLE IF NOT EXISTS _test_users (id TEXT PRIMARY KEY, role JSON DEFAULT '""')`)
+		testDB.Exec(`INSERT INTO _test_roles (id) VALUES ('role1') ON CONFLICT DO NOTHING`)
+		testDB.Exec(`INSERT INTO _test_users (id, role) VALUES ('u1', '"role1"') ON CONFLICT DO NOTHING`)
+
+		var count int
+		err = testDB.QueryRow(
+			`SELECT COUNT(*) FROM _test_users u LEFT JOIN _test_roles r ON r.id = u.role WHERE r.id IS NOT NULL`,
+		).Scan(&count)
+		if err != nil {
+			t.Fatalf("text = json JOIN failed: %v", err)
+		}
+		if count != 1 {
+			t.Errorf("expected 1 joined row, got %d", count)
+		}
+
+		testDB.Exec(`DROP TABLE IF EXISTS _test_users`)
+		testDB.Exec(`DROP TABLE IF EXISTS _test_roles`)
+	})
+
 	t.Run("JSON_EXTRACT function", func(t *testing.T) {
 		// Returns jsonb — numeric values are bare, strings are quoted
 		var result string

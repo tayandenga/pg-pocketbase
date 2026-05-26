@@ -13,6 +13,46 @@ var PostgresFunctionShims = []string{
 	// pgcrypto extension for gen_random_bytes
 	`CREATE EXTENSION IF NOT EXISTS "pgcrypto"`,
 
+	// Equality operator for (text, json) — PocketBase stores some relation fields
+	// as JSON type. When PB generates JOINs like "roles.id = users.role",
+	// PostgreSQL has no = operator for (text, json). This operator extracts the
+	// JSON scalar as unquoted text for comparison.
+	`CREATE OR REPLACE FUNCTION pgpb_text_eq_json(a text, b json) RETURNS boolean AS $fn$
+	BEGIN
+		RETURN a = (b #>> '{}');
+	EXCEPTION WHEN others THEN
+		RETURN false;
+	END;
+	$fn$ LANGUAGE plpgsql IMMUTABLE`,
+
+	`CREATE OR REPLACE FUNCTION pgpb_json_eq_text(a json, b text) RETURNS boolean AS $fn$
+	BEGIN
+		RETURN (a #>> '{}') = b;
+	EXCEPTION WHEN others THEN
+		RETURN false;
+	END;
+	$fn$ LANGUAGE plpgsql IMMUTABLE`,
+
+	`DO $$ BEGIN
+		CREATE OPERATOR = (
+			LEFTARG = text,
+			RIGHTARG = json,
+			FUNCTION = pgpb_text_eq_json,
+			COMMUTATOR = =
+		);
+	EXCEPTION WHEN duplicate_function THEN NULL;
+	END $$`,
+
+	`DO $$ BEGIN
+		CREATE OPERATOR = (
+			LEFTARG = json,
+			RIGHTARG = text,
+			FUNCTION = pgpb_json_eq_text,
+			COMMUTATOR = =
+		);
+	EXCEPTION WHEN duplicate_function THEN NULL;
+	END $$`,
+
 	// Case-insensitive collation (SQLite NOCASE equivalent)
 	`DO $$ BEGIN
 		CREATE COLLATION IF NOT EXISTS "nocase" (
