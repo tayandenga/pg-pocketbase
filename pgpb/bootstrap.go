@@ -13,6 +13,35 @@ var PostgresFunctionShims = []string{
 	// pgcrypto extension for gen_random_bytes
 	`CREATE EXTENSION IF NOT EXISTS "pgcrypto"`,
 
+	// Equality operator + hash operator class for json type.
+	// PostgreSQL has no native json = json operator, which breaks SELECT DISTINCT
+	// on any table with JSON columns (PocketBase's json field type).
+	// DISTINCT requires both an equality operator and a hash function.
+	`CREATE OR REPLACE FUNCTION pgpb_json_eq(a json, b json) RETURNS boolean AS $fn$
+	SELECT a::text = b::text
+	$fn$ LANGUAGE SQL IMMUTABLE STRICT`,
+
+	`DO $$ BEGIN
+		CREATE OPERATOR = (
+			LEFTARG = json,
+			RIGHTARG = json,
+			FUNCTION = pgpb_json_eq,
+			COMMUTATOR = =
+		);
+	EXCEPTION WHEN duplicate_function THEN NULL;
+	END $$`,
+
+	`CREATE OR REPLACE FUNCTION pgpb_json_hash(j json) RETURNS integer AS $fn$
+	SELECT hashtext(j::text)
+	$fn$ LANGUAGE SQL IMMUTABLE STRICT`,
+
+	`DO $$ BEGIN
+		CREATE OPERATOR CLASS pgpb_json_ops DEFAULT FOR TYPE json USING hash AS
+			OPERATOR 1 = (json, json),
+			FUNCTION 1 pgpb_json_hash(json);
+	EXCEPTION WHEN duplicate_object THEN NULL;
+	END $$`,
+
 	// Equality operator for (text, json) — PocketBase stores some relation fields
 	// as JSON type. When PB generates JOINs like "roles.id = users.role",
 	// PostgreSQL has no = operator for (text, json). This operator extracts the
