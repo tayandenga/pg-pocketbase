@@ -99,6 +99,84 @@ func TestPostgresDBConnect_InvalidScheme(t *testing.T) {
 	PostgresDBConnect("mysql://localhost:3306/test")
 }
 
+func TestPostgresConnectionURL_DefaultsToDescribeExec(t *testing.T) {
+	baseURL, err := url.Parse("postgres://user:pass@example.test:5432/source?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	actual := postgresConnectionURL(baseURL, "pb_data")
+	if actual.Path != "/pb_data" {
+		t.Fatalf("expected database path /pb_data, got %q", actual.Path)
+	}
+	if got := actual.Query().Get("default_query_exec_mode"); got != "describe_exec" {
+		t.Fatalf("expected describe_exec default, got %q", got)
+	}
+	if got := actual.Query().Get("sslmode"); got != "disable" {
+		t.Fatalf("expected existing query parameters to remain, got sslmode %q", got)
+	}
+}
+
+func TestPostgresConnectionURL_PreservesExplicitQueryMode(t *testing.T) {
+	baseURL, err := url.Parse("postgres://user:pass@example.test:5432/source?default_query_exec_mode=cache_statement&sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	actual := postgresConnectionURL(baseURL, "pb_auxiliary")
+	if got := actual.Query().Get("default_query_exec_mode"); got != "cache_statement" {
+		t.Fatalf("expected explicit query mode to remain, got %q", got)
+	}
+}
+
+func TestPostgresDBConnect_SchemaChangeDoesNotBreakAuthLookup(t *testing.T) {
+	pgURL := getTestPostgresURL(t)
+	dbName := "pgpb_test_auth_shape_" + randomSuffix()
+	connect := PostgresDBConnect(pgURL, WithMaxOpenConns(1), WithMaxIdleConns(1))
+	db, err := connect(dbName)
+	if err != nil {
+		t.Fatalf("connect database: %v", err)
+	}
+	defer func() {
+		db.Close()
+		dropTestDB(t, pgURL, dbName)
+	}()
+
+	if _, err := db.DB().Exec(`CREATE TABLE users (id text PRIMARY KEY, email text NOT NULL)`); err != nil {
+		t.Fatalf("create users table: %v", err)
+	}
+	if _, err := db.DB().Exec(`INSERT INTO users (id, email) VALUES ('user-1', 'person@example.test')`); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	lookup := func() error {
+		rows, queryErr := db.DB().Query(`SELECT "users".* FROM "users" WHERE "users"."id" = $1 LIMIT 1`, "user-1")
+		if queryErr != nil {
+			return queryErr
+		}
+		defer rows.Close()
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return fmt.Errorf("auth-shaped lookup returned no user")
+		}
+		return rows.Err()
+	}
+	if err := lookup(); err != nil {
+		t.Fatalf("initial auth-shaped lookup: %v", err)
+	}
+
+	// This mirrors an application migration which changes the users SELECT * result
+	// shape after PocketBase has already loaded an authentication record.
+	if _, err := db.DB().Exec(`ALTER TABLE users ADD COLUMN profile jsonb`); err != nil {
+		t.Fatalf("migrate users table: %v", err)
+	}
+	if err := lookup(); err != nil {
+		t.Fatalf("auth-shaped lookup after schema migration: %v", err)
+	}
+}
+
 func TestPostgresDBConnect_ReusesExistingDB(t *testing.T) {
 	pgURL := getTestPostgresURL(t)
 

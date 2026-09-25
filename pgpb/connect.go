@@ -58,8 +58,7 @@ func PostgresDBConnect(connectionString string, opts ...ConnectOption) func(dbNa
 	}
 
 	return func(dbName string) (*dbx.DB, error) {
-		connURL := *u
-		connURL.Path = "/" + dbName
+		connURL := postgresConnectionURL(u, dbName)
 
 		db, openErr := dbx.Open("pgx", connURL.String())
 		if openErr != nil {
@@ -89,6 +88,25 @@ func PostgresDBConnect(connectionString string, opts ...ConnectOption) func(dbNa
 
 		return db, nil
 	}
+}
+
+// postgresConnectionURL returns the connection URL for one PocketBase database.
+//
+// pgx's cache_statement default keeps server-side prepared statements whose result
+// descriptions become invalid when PocketBase migrations change a SELECT * result
+// shape. describe_exec preserves pgx's normal type-description behavior without
+// retaining those named statements. An explicit operator-selected mode always wins.
+func postgresConnectionURL(baseURL *url.URL, dbName string) url.URL {
+	connURL := *baseURL
+	connURL.Path = "/" + dbName
+
+	query := connURL.Query()
+	if !query.Has("default_query_exec_mode") {
+		query.Set("default_query_exec_mode", "describe_exec")
+		connURL.RawQuery = query.Encode()
+	}
+
+	return connURL
 }
 
 // createDatabase creates a new PostgreSQL database using the admin connection.
