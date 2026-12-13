@@ -9,7 +9,8 @@ import (
 // TestRecordFilterJoinsWithoutCondition covers the resolver joins that carry no
 // ON condition (@collection.*, json_each for multi-value fields and the
 // multi-match subqueries). SQLite accepts LEFT JOIN without ON, PostgreSQL
-// rejects it with a syntax error.
+// rejects it with a syntax error. The same test pins the case-insensitive ~ operator
+// (SQLite LIKE ignores ASCII case, PostgreSQL LIKE does not).
 func TestRecordFilterJoinsWithoutCondition(t *testing.T) {
 	pgURL := getTestPostgresURL(t)
 	suffix := randomSuffix()
@@ -89,6 +90,9 @@ func TestRecordFilterJoinsWithoutCondition(t *testing.T) {
 		{`related.name = "Birds"`, 1},
 		{`tags ~ "b"`, 1},
 		{`tags:length = 2`, 1},
+		{`title ~ "ONE"`, 1},
+		{`title !~ "ONE"`, 2},
+		{`category.name ~ "dog"`, 1},
 	}
 	for _, c := range cases {
 		t.Run(c.filter, func(t *testing.T) {
