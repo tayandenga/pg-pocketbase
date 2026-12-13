@@ -201,6 +201,9 @@ var PostgresFunctionShims = []string{
 
 	// strftime(format, time_value) -> text (SQLite strftime compatibility)
 	// Translates common SQLite format specifiers to PostgreSQL to_char patterns.
+	// SQLite evaluates dates in UTC, so the function pins its own timezone to UTC:
+	// values without an offset are read as UTC and the result is formatted in UTC,
+	// whatever the server or session timezone is.
 	`CREATE OR REPLACE FUNCTION strftime(format text, time_value text DEFAULT NULL)
 	RETURNS text AS $fn$
 	DECLARE
@@ -233,7 +236,7 @@ var PostgresFunctionShims = []string{
 	EXCEPTION WHEN others THEN
 		RETURN NULL;
 	END;
-	$fn$ LANGUAGE plpgsql STABLE`,
+	$fn$ LANGUAGE plpgsql STABLE SET timezone = 'UTC'`,
 }
 
 // BootstrapFunctions creates all PostgreSQL function shims required by PocketBase.
