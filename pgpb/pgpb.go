@@ -260,7 +260,7 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 				return fmt.Errorf("pgpb bridge: %w", err)
 			}
 
-			// Install triggers on _collections and _settings for database-level
+			// Install triggers on _collections and _params (settings) for database-level
 			// cache invalidation (catches migrations, direct SQL, all write paths).
 			if err := bridge.createCacheInvalidationTriggers(); err != nil {
 				slog.Warn("pgpb bridge: failed to create cache invalidation triggers (non-fatal)",
@@ -301,7 +301,7 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 							slog.String("error", err.Error()),
 						)
 					}
-				case "_settings":
+				case "_params":
 					if err := app.ReloadSettings(); err != nil {
 						slog.Warn("pgpb bridge: trigger-based settings reload failed",
 							slog.String("error", err.Error()),

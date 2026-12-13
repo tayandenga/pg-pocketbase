@@ -91,10 +91,8 @@ func (b *RealtimeBridge) createTables() error {
 			ON "_realtime_clients" ("channel_id")`,
 	}
 
-	for _, stmt := range stmts {
-		if _, err := b.db.Exec(stmt); err != nil {
-			return fmt.Errorf("pgpb bridge: createTables: %w", err)
-		}
+	if err := execSchemaLocked(b.db, stmts); err != nil {
+		return fmt.Errorf("pgpb bridge: createTables: %w", err)
 	}
 
 	return nil
@@ -346,7 +344,7 @@ func genChannelID() string {
 }
 
 // createCacheInvalidationTriggers installs PostgreSQL triggers on _collections
-// and _settings that fire NOTIFY on any change. This provides database-level
+// and _params (where PocketBase keeps its settings) that fire NOTIFY on any change. This provides database-level
 // cache invalidation that catches all write paths (API, migrations, direct SQL)
 // regardless of whether the application-level hook fires.
 func (b *RealtimeBridge) createCacheInvalidationTriggers() error {
@@ -363,16 +361,14 @@ func (b *RealtimeBridge) createCacheInvalidationTriggers() error {
 			AFTER INSERT OR UPDATE OR DELETE ON "_collections"
 			FOR EACH STATEMENT EXECUTE FUNCTION _pgpb_notify_cache_invalidate()`,
 
-		`DROP TRIGGER IF EXISTS _pgpb_cache_invalidate ON "_settings"`,
+		`DROP TRIGGER IF EXISTS _pgpb_cache_invalidate ON "_params"`,
 		`CREATE TRIGGER _pgpb_cache_invalidate
-			AFTER INSERT OR UPDATE OR DELETE ON "_settings"
+			AFTER INSERT OR UPDATE OR DELETE ON "_params"
 			FOR EACH STATEMENT EXECUTE FUNCTION _pgpb_notify_cache_invalidate()`,
 	}
 
-	for _, stmt := range stmts {
-		if _, err := b.db.Exec(stmt); err != nil {
-			return fmt.Errorf("pgpb bridge: createCacheInvalidationTriggers: %w", err)
-		}
+	if err := execSchemaLocked(b.db, stmts); err != nil {
+		return fmt.Errorf("pgpb bridge: createCacheInvalidationTriggers: %w", err)
 	}
 
 	return nil
@@ -392,4 +388,30 @@ func mustJSON(v any) json.RawMessage {
 		panic("pgpb bridge: mustJSON: " + err.Error())
 	}
 	return b
+}
+
+// bridgeSchemaLockID serializes the bridge's DDL across instances.
+var bridgeSchemaLockID = hashJobID("pgpb_bridge_schema")
+
+// execSchemaLocked runs the statements in one transaction under a
+// transaction-level advisory lock. Instances starting at the same time
+// otherwise race on CREATE TABLE IF NOT EXISTS / CREATE OR REPLACE FUNCTION
+// (unique violation on pg_type or "tuple concurrently updated").
+func execSchemaLocked(db *sql.DB, stmts []string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec("SELECT pg_advisory_xact_lock($1)", bridgeSchemaLockID); err != nil {
+		return err
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }

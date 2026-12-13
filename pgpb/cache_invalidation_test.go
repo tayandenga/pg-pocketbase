@@ -26,12 +26,12 @@ func TestBridge_CreateCacheInvalidationTriggers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create _collections: %v", err)
 	}
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS "_settings" (
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS "_params" (
 		"id" TEXT PRIMARY KEY,
 		"value" JSONB NOT NULL DEFAULT '{}'
 	)`)
 	if err != nil {
-		t.Fatalf("failed to create _settings: %v", err)
+		t.Fatalf("failed to create _params: %v", err)
 	}
 
 	bridge := &RealtimeBridge{
@@ -53,7 +53,7 @@ func TestBridge_CreateCacheInvalidationTriggers(t *testing.T) {
 	}
 
 	// Verify triggers exist on both tables
-	for _, table := range []string{"_collections", "_settings"} {
+	for _, table := range []string{"_collections", "_params"} {
 		var trigExists bool
 		err = db.QueryRow(`SELECT EXISTS (
 			SELECT FROM information_schema.triggers
@@ -88,12 +88,12 @@ func TestBridge_CacheInvalidationTriggerFires(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create _collections: %v", err)
 	}
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS "_settings" (
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS "_params" (
 		"id" TEXT PRIMARY KEY,
 		"value" JSONB NOT NULL DEFAULT '{}'
 	)`)
 	if err != nil {
-		t.Fatalf("failed to create _settings: %v", err)
+		t.Fatalf("failed to create _params: %v", err)
 	}
 
 	bridge := &RealtimeBridge{
@@ -152,7 +152,7 @@ func TestBridge_CacheInvalidationTriggerFiresOnUpdate(t *testing.T) {
 
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS "_collections" ("id" TEXT PRIMARY KEY, "name" TEXT NOT NULL DEFAULT '')`,
-		`CREATE TABLE IF NOT EXISTS "_settings" ("id" TEXT PRIMARY KEY, "value" JSONB NOT NULL DEFAULT '{}')`,
+		`CREATE TABLE IF NOT EXISTS "_params" ("id" TEXT PRIMARY KEY, "value" JSONB NOT NULL DEFAULT '{}')`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("failed to create table: %v", err)
@@ -211,7 +211,7 @@ func TestBridge_CacheInvalidationTriggerFiresOnDelete(t *testing.T) {
 
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS "_collections" ("id" TEXT PRIMARY KEY, "name" TEXT NOT NULL DEFAULT '')`,
-		`CREATE TABLE IF NOT EXISTS "_settings" ("id" TEXT PRIMARY KEY, "value" JSONB NOT NULL DEFAULT '{}')`,
+		`CREATE TABLE IF NOT EXISTS "_params" ("id" TEXT PRIMARY KEY, "value" JSONB NOT NULL DEFAULT '{}')`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("failed to create table: %v", err)
@@ -224,7 +224,7 @@ func TestBridge_CacheInvalidationTriggerFiresOnDelete(t *testing.T) {
 	}
 
 	// Pre-insert
-	if _, err := db.Exec(`INSERT INTO "_settings" ("id", "value") VALUES ('s1', '{"smtp":true}')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO "_params" ("id", "value") VALUES ('s1', '{"smtp":true}')`); err != nil {
 		t.Fatalf("INSERT failed: %v", err)
 	}
 
@@ -244,7 +244,7 @@ func TestBridge_CacheInvalidationTriggerFiresOnDelete(t *testing.T) {
 	}
 
 	// DELETE should fire the trigger
-	_, err = db.ExecContext(ctx, `DELETE FROM "_settings" WHERE "id" = 's1'`)
+	_, err = db.ExecContext(ctx, `DELETE FROM "_params" WHERE "id" = 's1'`)
 	if err != nil {
 		t.Fatalf("DELETE failed: %v", err)
 	}
@@ -254,8 +254,8 @@ func TestBridge_CacheInvalidationTriggerFiresOnDelete(t *testing.T) {
 		t.Fatalf("WaitForNotification failed: %v", err)
 	}
 
-	if notification.Payload != "_settings" {
-		t.Fatalf("expected payload %q, got %q", "_settings", notification.Payload)
+	if notification.Payload != "_params" {
+		t.Fatalf("expected payload %q, got %q", "_params", notification.Payload)
 	}
 }
 
@@ -270,7 +270,7 @@ func TestBridge_ListenCacheInvalidation(t *testing.T) {
 
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS "_collections" ("id" TEXT PRIMARY KEY, "name" TEXT NOT NULL DEFAULT '')`,
-		`CREATE TABLE IF NOT EXISTS "_settings" ("id" TEXT PRIMARY KEY, "value" JSONB NOT NULL DEFAULT '{}')`,
+		`CREATE TABLE IF NOT EXISTS "_params" ("id" TEXT PRIMARY KEY, "value" JSONB NOT NULL DEFAULT '{}')`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("failed to create table: %v", err)
