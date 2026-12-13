@@ -1,9 +1,9 @@
---- pocketbase/apis/record_auth_with_oauth2_redirect.go	2026-05-15 07:38:00
-+++ /tmp/redirect_patched.go	2026-05-15 07:39:28
+--- upstream/apis/record_auth_with_oauth2_redirect.go
++++ pocketbase/apis/record_auth_with_oauth2_redirect.go
 @@ -2,10 +2,7 @@
  
  import (
- 	"encoding/json"
+ 	"encoding/json/v2"
 -	"errors"
  	"net/http"
 -	"strings"
@@ -11,7 +11,7 @@
  
  	"github.com/pocketbase/pocketbase/core"
  	"github.com/pocketbase/pocketbase/tools/subscriptions"
-@@ -58,7 +55,7 @@
+@@ -68,7 +65,7 @@
  	// temporary store the Apple user's name so that it can be later retrieved with the authWithOAuth2 call
  	// (see https://github.com/pocketbase/pocketbase/issues/7090)
  	if data.AppleUser != "" && data.Error == "" && data.Code != "" {
@@ -20,7 +20,7 @@
  			e.App,
  			oauth2RedirectAppleNameStoreKeyPrefix+data.Code,
  			data.AppleUser,
-@@ -116,55 +113,5 @@
+@@ -126,55 +123,5 @@
  	return e.Redirect(redirectStatusCode(e), oauth2RedirectSuccessPath)
  }
  

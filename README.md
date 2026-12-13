@@ -2,7 +2,7 @@
 
 PostgreSQL backend for [PocketBase](https://pocketbase.io). Not a fork -- a surgical overlay using Go build tags and PB's `DBConnect` configuration hook.
 
-PocketBase v0.37.3 | PostgreSQL 15+
+PocketBase v0.40.6 | PostgreSQL 15+ | Go 1.27+
 
 ## Why
 

@@ -1,5 +1,5 @@
---- /tmp/pb_upstream/migrations/1640988000_aux_init.go	2026-05-01 11:49:39
-+++ pocketbase/migrations/1640988000_aux_init.go	2026-04-29 06:24:44
+--- upstream/migrations/1640988000_aux_init.go
++++ pocketbase/migrations/1640988000_aux_init.go
 @@ -7,20 +7,7 @@
  func init() {
  	core.SystemMigrations.Add(&core.Migration{

@@ -1,5 +1,5 @@
---- /tmp/pb_upstream/core/log_query.go	2026-05-01 11:49:39
-+++ pocketbase/core/log_query.go	2026-04-30 02:05:47
+--- upstream/core/log_query.go
++++ pocketbase/core/log_query.go
 @@ -39,7 +39,7 @@
  	result := []*LogsStatsItem{}
  

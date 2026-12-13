@@ -1,5 +1,5 @@
---- pocketbase/apis/record_auth_with_oauth2.go	2026-05-15 07:38:00
-+++ /tmp/oauth2_patched.go	2026-05-15 07:40:18
+--- upstream/apis/record_auth_with_oauth2.go
++++ pocketbase/apis/record_auth_with_oauth2.go
 @@ -101,9 +101,8 @@
  	// so we try to assign the [apis.oauth2SubscriptionRedirect] forwarded name.
  	if form.Provider == auth.NameApple && authUser.Name == "" {

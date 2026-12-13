@@ -1,5 +1,5 @@
---- /tmp/pb_upstream/core/migrations_runner.go	2026-05-01 11:49:39
-+++ pocketbase/core/migrations_runner.go	2026-04-29 06:26:06
+--- upstream/core/migrations_runner.go
++++ pocketbase/core/migrations_runner.go
 @@ -249,8 +249,9 @@
  	}
  

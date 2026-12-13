@@ -1,5 +1,5 @@
---- /tmp/pb_upstream/tools/search/filter.go	2026-05-01 11:49:39
-+++ pocketbase/tools/search/filter.go	2026-04-24 06:53:48
+--- upstream/tools/search/filter.go
++++ pocketbase/tools/search/filter.go
 @@ -9,7 +9,6 @@
  
  	"github.com/ganigeorgiev/fexpr"
@@ -8,7 +8,7 @@
  	"github.com/pocketbase/pocketbase/tools/store"
  	"github.com/spf13/cast"
  )
-@@ -164,249 +163,6 @@
+@@ -176,249 +175,6 @@
  	}
  
  	return buildResolversExpr(lResult, expr.Op, rResult)
@@ -258,7 +258,7 @@
  }
  
  func hasEmptyParamValue(result *ResolverResult) bool {
-@@ -424,19 +180,6 @@
+@@ -436,19 +192,6 @@
  	return false
  }
  
@@ -278,7 +278,7 @@
  func isEmptyIdentifier(result *ResolverResult) bool {
  	switch strings.ToLower(result.Identifier) {
  	case "", "null", "''", `""`, "``":
-@@ -610,117 +353,4 @@
+@@ -622,117 +365,4 @@
  	}
  
  	return "(" + strings.Join(stringParts, e.separator) + ")"

@@ -1,5 +1,5 @@
---- /tmp/pb_upstream/core/base.go	2026-05-01 11:49:39
-+++ pocketbase/core/base.go	2026-04-24 06:44:50
+--- upstream/core/base.go
++++ pocketbase/core/base.go
 @@ -2,7 +2,6 @@
  
  import (
@@ -8,12 +8,12 @@
  	"errors"
  	"fmt"
  	"log"
-@@ -1171,42 +1170,10 @@
+@@ -1255,42 +1254,10 @@
  // Helpers
  // -------------------------------------------------------------------
  
 -func (app *BaseApp) initDataDB() error {
--	dbPath := filepath.Join(app.DataDir(), "data.db")
+-	dbPath := filepath.Join(app.DataDir(), dataDBFilename)
 -
 -	concurrentDB, err := app.config.DBConnect(dbPath)
 -	if err != nil {
@@ -54,14 +54,14 @@
  var sqlLogReplacements = []struct {
  	pattern     *regexp.Regexp
  	replacement string
-@@ -1231,32 +1198,7 @@
+@@ -1315,32 +1282,7 @@
  	return sql
  }
  
 -func (app *BaseApp) initAuxDB() error {
 -	// note: renamed to "auxiliary" because "aux" is a reserved Windows filename
 -	// (see https://github.com/pocketbase/pocketbase/issues/5607)
--	dbPath := filepath.Join(app.DataDir(), "auxiliary.db")
+-	dbPath := filepath.Join(app.DataDir(), auxDBFilename)
 -
 -	concurrentDB, err := app.config.DBConnect(dbPath)
 -	if err != nil {
@@ -88,7 +88,7 @@
  
  // @todo remove after refactoring the FilesManager interface
  func supportFiles(m Model) bool {
-@@ -1356,23 +1298,11 @@
+@@ -1448,23 +1390,11 @@
  		Priority: 999,
  	})
  

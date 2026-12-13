@@ -1,13 +1,13 @@
---- /tmp/pb_upstream/core/collection_validate.go	2026-05-01 11:49:39
-+++ pocketbase/core/collection_validate.go	2026-04-29 18:09:21
-@@ -8,7 +8,6 @@
+--- upstream/core/collection_validate.go
++++ pocketbase/core/collection_validate.go
+@@ -7,7 +7,6 @@
+ 	"strconv"
  	"strings"
  
- 	validation "github.com/go-ozzo/ozzo-validation/v4"
 -	"github.com/pocketbase/dbx"
+ 	validation "github.com/pocketbase/ozzo-validation/v4"
  	"github.com/pocketbase/pocketbase/core/validators"
  	"github.com/pocketbase/pocketbase/tools/dbutils"
- 	"github.com/pocketbase/pocketbase/tools/list"
 @@ -562,14 +561,7 @@
  
  		// ensure that the index name is not used in another collection

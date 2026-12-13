@@ -1,6 +1,6 @@
---- /tmp/rfrr_orig.go	2026-05-26 22:16:10
-+++ pocketbase/core/record_field_resolver_runner.go	2026-05-26 22:11:45
-@@ -216,13 +216,15 @@
+--- upstream/core/record_field_resolver_runner.go
++++ pocketbase/core/record_field_resolver_runner.go
+@@ -216,13 +216,12 @@
  	r.activeTableAlias = "__auth_" + inflector.Columnify(r.activeCollectionName) + r.resolver.joinAliasSuffix
  
  	// join the auth collection to the main query
@@ -9,27 +9,22 @@
  		inflector.Columnify(r.activeCollectionName),
  		r.activeTableAlias,
 -		dbx.HashExp{
-+		dbx.NewExp(
- 			// aka. __auth_users.id = :userId
+-			// aka. __auth_users.id = :userId
 -			(r.activeTableAlias + ".id"): r.resolver.requestInfo.Auth.Id,
 -		},
-+			fmt.Sprintf("[[%s.id]] = %s", r.activeTableAlias, paramCastExpr("authId")),
-+			dbx.Params{"authId": authId},
-+		),
++		// aka. __auth_users.id = :userId (see auth_join_{sqlite,postgres}.go)
++		authIdJoinExpr(r.activeTableAlias, "authId", authId),
  	)
  	if err != nil {
  		return nil, err
-@@ -235,9 +237,10 @@
+@@ -235,9 +234,7 @@
  		&search.Join{
  			TableName:  inflector.Columnify(r.activeCollectionName),
  			TableAlias: r.multiMatchActiveTableAlias,
 -			On: dbx.HashExp{
 -				(r.multiMatchActiveTableAlias + ".id"): r.resolver.requestInfo.Auth.Id,
 -			},
-+			On: dbx.NewExp(
-+				fmt.Sprintf("[[%s.id]] = %s", r.multiMatchActiveTableAlias, paramCastExpr("mmAuthId")),
-+				dbx.Params{"mmAuthId": authId},
-+			),
++			On:         authIdJoinExpr(r.multiMatchActiveTableAlias, "mmAuthId", authId),
  		},
  	)
  

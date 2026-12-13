@@ -1,5 +1,5 @@
---- /tmp/middlewares_orig.go	2026-05-04 16:34:25
-+++ /Users/ben/dev/pgpocketbase/pocketbase/apis/middlewares.go	2026-05-04 16:28:28
+--- upstream/apis/middlewares.go
++++ pocketbase/apis/middlewares.go
 @@ -11,6 +11,7 @@
  	"strings"
  	"time"
@@ -8,7 +8,7 @@
  	"github.com/pocketbase/pocketbase/core"
  	"github.com/pocketbase/pocketbase/tools/hook"
  	"github.com/pocketbase/pocketbase/tools/list"
-@@ -269,6 +270,19 @@
+@@ -272,6 +273,19 @@
  
  				stack := make([]byte, 2<<10) // 2 KB
  				length := runtime.Stack(stack, true)

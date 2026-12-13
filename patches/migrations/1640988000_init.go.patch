@@ -1,5 +1,5 @@
---- /tmp/pb_upstream/migrations/1640988000_init.go	2026-05-01 11:49:39
-+++ pocketbase/migrations/1640988000_init.go	2026-04-29 06:25:06
+--- upstream/migrations/1640988000_init.go
++++ pocketbase/migrations/1640988000_init.go
 @@ -34,26 +34,7 @@
  
  		// -----------------------------------------------------------

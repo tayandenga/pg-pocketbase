@@ -1,5 +1,5 @@
---- /tmp/pb_upstream/tools/dbutils/index.go	2026-05-01 11:49:39
-+++ pocketbase/tools/dbutils/index.go	2026-04-24 06:55:24
+--- upstream/tools/dbutils/index.go
++++ pocketbase/tools/dbutils/index.go
 @@ -58,18 +58,18 @@
  	}
  

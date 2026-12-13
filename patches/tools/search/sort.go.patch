@@ -1,5 +1,5 @@
---- /tmp/pb_upstream/tools/search/sort.go	2026-05-01 11:49:39
-+++ pocketbase/tools/search/sort.go	2026-04-30 02:06:02
+--- upstream/tools/search/sort.go
++++ pocketbase/tools/search/sort.go
 @@ -29,9 +29,9 @@
  		return "RANDOM()", nil
  	}

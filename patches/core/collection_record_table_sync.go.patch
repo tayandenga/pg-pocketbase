@@ -1,5 +1,5 @@
---- /tmp/pb_upstream/core/collection_record_table_sync.go	2026-05-01 11:49:39
-+++ pocketbase/core/collection_record_table_sync.go	2026-04-29 18:12:08
+--- upstream/core/collection_record_table_sync.go
++++ pocketbase/core/collection_record_table_sync.go
 @@ -2,7 +2,6 @@
  
  import (

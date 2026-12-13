@@ -1,6 +1,6 @@
---- /tmp/rfr_orig.go	2026-05-26 21:56:51
-+++ pocketbase/core/record_field_resolver.go	2026-05-26 21:56:38
-@@ -378,13 +378,13 @@
+--- upstream/core/record_field_resolver.go
++++ pocketbase/core/record_field_resolver.go
+@@ -379,13 +379,13 @@
  	// @todo consider deprecating with the introduction of filter functions
  	if modifier == lowerModifier {
  		return &search.ResolverResult{

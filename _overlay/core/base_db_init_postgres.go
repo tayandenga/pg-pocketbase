@@ -12,7 +12,7 @@ import (
 )
 
 func (app *BaseApp) initDataDB() error {
-	dbPath := filepath.Join(app.DataDir(), "data.db")
+	dbPath := filepath.Join(app.DataDir(), dataDBFilename)
 
 	// PostgreSQL: single connection pool for both concurrent and nonconcurrent.
 	// PG handles concurrent writes via MVCC -- no need for a serialized write pool.
@@ -41,7 +41,7 @@ func (app *BaseApp) initDataDB() error {
 }
 
 func (app *BaseApp) initAuxDB() error {
-	dbPath := filepath.Join(app.DataDir(), "auxiliary.db")
+	dbPath := filepath.Join(app.DataDir(), auxDBFilename)
 
 	concurrentDB, err := app.config.DBConnect(dbPath)
 	if err != nil {

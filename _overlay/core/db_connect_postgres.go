@@ -3,8 +3,8 @@
 package core
 
 import (
-	"github.com/pocketbase/dbx"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pocketbase/dbx"
 )
 
 // DefaultDBConnect opens a PostgreSQL database connection.

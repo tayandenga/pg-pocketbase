@@ -1,14 +1,14 @@
---- /tmp/binds_orig.go	2026-05-04 16:34:25
-+++ /Users/ben/dev/pgpocketbase/pocketbase/plugins/jsvm/binds.go	2026-05-04 16:28:52
+--- upstream/plugins/jsvm/binds.go
++++ pocketbase/plugins/jsvm/binds.go
 @@ -19,6 +19,7 @@
  	"time"
  
  	"github.com/dop251/goja"
 +	"github.com/getsentry/sentry-go"
- 	validation "github.com/go-ozzo/ozzo-validation/v4"
  	"github.com/golang-jwt/jwt/v5"
  	"github.com/pocketbase/dbx"
-@@ -1076,6 +1077,17 @@
+ 	validation "github.com/pocketbase/ozzo-validation/v4"
+@@ -1084,6 +1085,17 @@
  	jsException, ok := err.(*goja.Exception)
  	if !ok {
  		return err // no exception

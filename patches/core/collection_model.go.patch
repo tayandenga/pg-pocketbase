@@ -1,6 +1,6 @@
---- /tmp/pb_upstream/core/collection_model.go	2026-05-01 11:49:39
-+++ pocketbase/core/collection_model.go	2026-04-29 18:16:04
-@@ -653,12 +653,15 @@
+--- upstream/core/collection_model.go
++++ pocketbase/core/collection_model.go
+@@ -655,12 +655,15 @@
  	if unique {
  		idx.WriteString("UNIQUE ")
  	}
@@ -20,7 +20,7 @@
  	idx.WriteString(columnsExpr)
  	idx.WriteString(")")
  	if optWhereExpr != "" {
-@@ -998,10 +1001,11 @@
+@@ -1025,10 +1028,11 @@
  	// ensure that there is a unique index for the field
  	if _, ok := dbutils.FindSingleColumnUniqueIndex(c.Indexes, FieldNameTokenKey); !ok {
  		c.Indexes = append(c.Indexes, fmt.Sprintf(
@@ -33,7 +33,7 @@
  		))
  	}
  }
-@@ -1024,11 +1028,12 @@
+@@ -1051,11 +1055,12 @@
  	// ensure that there is a unique index for the email field
  	if _, ok := dbutils.FindSingleColumnUniqueIndex(c.Indexes, FieldNameEmail); !ok {
  		c.Indexes = append(c.Indexes, fmt.Sprintf(
