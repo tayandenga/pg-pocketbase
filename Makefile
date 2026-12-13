@@ -32,6 +32,8 @@ setup:
 test-pg:
 	PG_TEST_URL="$${PG_TEST_URL:-postgres://pgpb:pgpb@localhost:5432?sslmode=disable}" \
 		GOWORK=off go test -tags postgres -count=1 -race ./pgpb/
+	cd pocketbase && PG_TEST_URL="$${PG_TEST_URL:-postgres://pgpb:pgpb@localhost:5432?sslmode=disable}" \
+		GOWORK=off go test -tags postgres -count=1 -race -run Postgres ./migrations/
 
 # pocketbase/ is its own module, so its suite runs from inside it
 test-sqlite:
