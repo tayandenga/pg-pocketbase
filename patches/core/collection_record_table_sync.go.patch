@@ -40,3 +40,61 @@
  			if err != nil {
  				return err
  			}
+@@ -221,55 +206,13 @@
+ 
+ 			if !isOldMultiple && isNewMultiple {
+ 				// single -> multiple (convert to array)
+-				copyQuery = txApp.DB().NewQuery(fmt.Sprintf(
+-					`UPDATE {{%s}} set [[%s]] = (
+-							CASE
+-								WHEN COALESCE([[%s]], '') = ''
+-								THEN '[]'
+-								ELSE (
+-									CASE
+-										WHEN json_valid([[%s]]) AND json_type([[%s]]) == 'array'
+-										THEN [[%s]]
+-										ELSE json_array([[%s]])
+-									END
+-								)
+-							END
+-						)`,
+-					newCollection.Name,
+-					originalName,
+-					oldTempName,
+-					oldTempName,
+-					oldTempName,
+-					oldTempName,
+-					oldTempName,
+-				))
++				copyQuery = txApp.DB().NewQuery(singleToMultipleSQL(newCollection.Name, originalName, oldTempName))
+ 			} else {
+ 				// multiple -> single (keep only the last element)
+ 				//
+ 				// note: for file fields the actual file objects are not
+ 				// deleted allowing additional custom handling via migration
+-				copyQuery = txApp.DB().NewQuery(fmt.Sprintf(
+-					`UPDATE {{%s}} set [[%s]] = (
+-						CASE
+-							WHEN COALESCE([[%s]], '[]') = '[]'
+-							THEN ''
+-							ELSE (
+-								CASE
+-									WHEN json_valid([[%s]]) AND json_type([[%s]]) == 'array'
+-									THEN COALESCE(json_extract([[%s]], '$[#-1]'), '')
+-									ELSE [[%s]]
+-								END
+-							)
+-						END
+-					)`,
+-					newCollection.Name,
+-					originalName,
+-					oldTempName,
+-					oldTempName,
+-					oldTempName,
+-					oldTempName,
+-					oldTempName,
+-				))
++				copyQuery = txApp.DB().NewQuery(multipleToSingleSQL(newCollection.Name, originalName, oldTempName))
+ 			}
+ 
+ 			// copy the normalized values

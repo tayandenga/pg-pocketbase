@@ -3,6 +3,7 @@
 package core
 
 import (
+	"fmt"
 	"log/slog"
 
 	"github.com/pocketbase/dbx"
@@ -30,4 +31,58 @@ func postSyncOptimize(app *BaseApp) {
 	if optimizeErr != nil {
 		app.Logger().Warn("Failed to run PRAGMA optimize after record table sync", slog.String("error", optimizeErr.Error()))
 	}
+}
+
+// singleToMultipleSQL copies a single value column into its new multiple
+// (json array) column.
+func singleToMultipleSQL(table, column, oldColumn string) string {
+	return fmt.Sprintf(
+		`UPDATE {{%s}} set [[%s]] = (
+							CASE
+								WHEN COALESCE([[%s]], '') = ''
+								THEN '[]'
+								ELSE (
+									CASE
+										WHEN json_valid([[%s]]) AND json_type([[%s]]) == 'array'
+										THEN [[%s]]
+										ELSE json_array([[%s]])
+									END
+								)
+							END
+						)`,
+		table,
+		column,
+		oldColumn,
+		oldColumn,
+		oldColumn,
+		oldColumn,
+		oldColumn,
+	)
+}
+
+// multipleToSingleSQL copies a multiple (json array) column into its new
+// single value column, keeping only the last element.
+func multipleToSingleSQL(table, column, oldColumn string) string {
+	return fmt.Sprintf(
+		`UPDATE {{%s}} set [[%s]] = (
+						CASE
+							WHEN COALESCE([[%s]], '[]') = '[]'
+							THEN ''
+							ELSE (
+								CASE
+									WHEN json_valid([[%s]]) AND json_type([[%s]]) == 'array'
+									THEN COALESCE(json_extract([[%s]], '$[#-1]'), '')
+									ELSE [[%s]]
+								END
+							)
+						END
+					)`,
+		table,
+		column,
+		oldColumn,
+		oldColumn,
+		oldColumn,
+		oldColumn,
+		oldColumn,
+	)
 }
