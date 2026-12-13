@@ -123,6 +123,11 @@ func createDatabase(baseURL *url.URL, dbName string) error {
 	// CREATE DATABASE cannot use prepared statements
 	_, err = adminDB.Exec(fmt.Sprintf(`CREATE DATABASE "%s"`, dbName))
 	if err != nil {
+		// another instance may have created it in the meantime
+		var exists bool
+		if qErr := adminDB.QueryRow("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", dbName).Scan(&exists); qErr == nil && exists {
+			return nil
+		}
 		return fmt.Errorf("failed to create database %q: %w", dbName, err)
 	}
 

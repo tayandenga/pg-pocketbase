@@ -272,11 +272,14 @@ func BootstrapFunctions(connString string, dbName string) error {
 		}
 	}
 
-	for i, stmt := range PostgresFunctionShims {
-		if _, err := db.Exec(stmt); err != nil {
-			return fmt.Errorf("pgpb: failed to execute shim %d: %w", i, err)
-		}
+	// One transaction under an advisory lock: instances starting together
+	// otherwise race on CREATE OR REPLACE FUNCTION ("tuple concurrently updated").
+	if err := execSchemaLocked(db, bootstrapLockID, PostgresFunctionShims); err != nil {
+		return fmt.Errorf("pgpb: failed to execute function shims: %w", err)
 	}
 
 	return nil
 }
+
+// bootstrapLockID serializes BootstrapFunctions across instances.
+var bootstrapLockID = hashJobID("pgpb_bootstrap_functions")

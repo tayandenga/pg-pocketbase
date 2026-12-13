@@ -91,7 +91,7 @@ func (b *RealtimeBridge) createTables() error {
 			ON "_realtime_clients" ("channel_id")`,
 	}
 
-	if err := execSchemaLocked(b.db, stmts); err != nil {
+	if err := execSchemaLocked(b.db, bridgeSchemaLockID, stmts); err != nil {
 		return fmt.Errorf("pgpb bridge: createTables: %w", err)
 	}
 
@@ -367,7 +367,7 @@ func (b *RealtimeBridge) createCacheInvalidationTriggers() error {
 			FOR EACH STATEMENT EXECUTE FUNCTION _pgpb_notify_cache_invalidate()`,
 	}
 
-	if err := execSchemaLocked(b.db, stmts); err != nil {
+	if err := execSchemaLocked(b.db, bridgeSchemaLockID, stmts); err != nil {
 		return fmt.Errorf("pgpb bridge: createCacheInvalidationTriggers: %w", err)
 	}
 
@@ -397,14 +397,14 @@ var bridgeSchemaLockID = hashJobID("pgpb_bridge_schema")
 // transaction-level advisory lock. Instances starting at the same time
 // otherwise race on CREATE TABLE IF NOT EXISTS / CREATE OR REPLACE FUNCTION
 // (unique violation on pg_type or "tuple concurrently updated").
-func execSchemaLocked(db *sql.DB, stmts []string) error {
+func execSchemaLocked(db *sql.DB, lockID int64, stmts []string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec("SELECT pg_advisory_xact_lock($1)", bridgeSchemaLockID); err != nil {
+	if _, err := tx.Exec("SELECT pg_advisory_xact_lock($1)", lockID); err != nil {
 		return err
 	}
 	for _, stmt := range stmts {

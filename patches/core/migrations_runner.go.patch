@@ -1,6 +1,17 @@
 --- upstream/core/migrations_runner.go
 +++ pocketbase/core/migrations_runner.go
-@@ -249,8 +249,9 @@
+@@ -128,6 +128,10 @@
+ 
+ 	err := r.app.AuxRunInTransaction(func(txApp App) error {
+ 		return txApp.RunInTransaction(func(txApp App) error {
++			if err := lockMigrations(txApp); err != nil {
++				return err
++			}
++
+ 			for _, m := range r.migrationsList.Items() {
+ 				// applied migrations check
+ 				if r.isMigrationApplied(txApp, m.File) {
+@@ -249,11 +253,12 @@
  	}
  
  	rawQuery := fmt.Sprintf(
@@ -10,4 +21,8 @@
 +		migrationsAppliedColumnType,
  	)
  
- 	_, err := r.app.DB().NewQuery(rawQuery).Execute()
+-	_, err := r.app.DB().NewQuery(rawQuery).Execute()
++	err := createMigrationsTable(r.app, rawQuery)
+ 
+ 	if err == nil {
+ 		r.inited = true
