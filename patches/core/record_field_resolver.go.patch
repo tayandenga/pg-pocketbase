@@ -1,5 +1,23 @@
 --- upstream/core/record_field_resolver.go
 +++ pocketbase/core/record_field_resolver.go
+@@ -139,7 +139,7 @@
+ 		for _, join := range r.joins {
+ 			query.LeftJoin(
+ 				(join.TableName + " " + join.TableAlias),
+-				join.On,
++				joinOnClause(join.On),
+ 			)
+ 		}
+ 	}
+@@ -199,7 +199,7 @@
+ 		for _, j := range cloneR.joins {
+ 			query.LeftJoin(
+ 				(j.TableName + " " + j.TableAlias),
+-				j.On,
++				joinOnClause(j.On),
+ 			)
+ 		}
+ 	}
 @@ -379,13 +379,13 @@
  	// @todo consider deprecating with the introduction of filter functions
  	if modifier == lowerModifier {

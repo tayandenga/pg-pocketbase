@@ -1,0 +1,11 @@
+--- upstream/tools/search/multi_match_subquery.go
++++ pocketbase/tools/search/multi_match_subquery.go
+@@ -55,6 +55,8 @@
+ 		if j.On != nil {
+ 			mergedJoins.WriteString(" ON ")
+ 			mergedJoins.WriteString(j.On.Build(db, params))
++		} else {
++			mergedJoins.WriteString(missingJoinOn())
+ 		}
+ 	}
+ 
