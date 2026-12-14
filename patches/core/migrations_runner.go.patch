@@ -11,7 +11,26 @@
  			for _, m := range r.migrationsList.Items() {
  				// applied migrations check
  				if r.isMigrationApplied(txApp, m.File) {
-@@ -249,11 +253,12 @@
+@@ -190,9 +194,18 @@
+ 
+ 	err := r.app.AuxRunInTransaction(func(txApp App) error {
+ 		return txApp.RunInTransaction(func(txApp App) error {
++			if err := lockMigrations(txApp); err != nil {
++				return err
++			}
++
+ 			for _, name := range names {
+ 				for _, m := range r.migrationsList.Items() {
+ 					if m.File != name {
++						continue
++					}
++
++					// reverted meanwhile by another instance
++					if !r.isMigrationApplied(txApp, m.File) {
+ 						continue
+ 					}
+ 
+@@ -249,11 +262,12 @@
  	}
  
  	rawQuery := fmt.Sprintf(
