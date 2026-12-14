@@ -98,24 +98,24 @@ func (b *RealtimeBridge) ChannelID() string {
 
 // createTables creates the bridge coordination tables if they don't exist.
 func (b *RealtimeBridge) createTables() error {
-	stmts := []string{
-		`CREATE TABLE IF NOT EXISTS "_realtime_channels" (
+	items := []schemaItem{
+		tableItem("_realtime_channels", `CREATE TABLE IF NOT EXISTS "_realtime_channels" (
 			"channel_id" TEXT PRIMARY KEY,
 			"valid_until" TIMESTAMPTZ NOT NULL
-		)`,
-		`CREATE TABLE IF NOT EXISTS "_realtime_clients" (
+		)`),
+		tableItem("_realtime_clients", `CREATE TABLE IF NOT EXISTS "_realtime_clients" (
 			"client_id" TEXT PRIMARY KEY,
 			"channel_id" TEXT NOT NULL,
 			"subscriptions" TEXT[] NOT NULL DEFAULT '{}',
 			"auth_collection_ref" TEXT NOT NULL DEFAULT '',
 			"auth_record_ref" TEXT NOT NULL DEFAULT '',
 			"updated_by_channel" TEXT NOT NULL DEFAULT ''
-		)`,
-		`CREATE INDEX IF NOT EXISTS "_realtime_clients_channel_id_idx"
-			ON "_realtime_clients" ("channel_id")`,
+		)`),
+		indexItem("_realtime_clients_channel_id_idx", `CREATE INDEX IF NOT EXISTS "_realtime_clients_channel_id_idx"
+			ON "_realtime_clients" ("channel_id")`),
 	}
 
-	if err := execSchemaLocked(b.db, bridgeSchemaLockID, stmts); err != nil {
+	if err := ensureSchema(b.db, bridgeSchemaLockID, items); err != nil {
 		return fmt.Errorf("pgpb bridge: createTables: %w", err)
 	}
 
@@ -407,30 +407,41 @@ func genChannelID() string {
 // cache invalidation that catches all write paths (API, migrations, direct SQL)
 // regardless of whether the application-level hook fires.
 func (b *RealtimeBridge) createCacheInvalidationTriggers() error {
-	stmts := []string{
-		`CREATE OR REPLACE FUNCTION _pgpb_notify_cache_invalidate() RETURNS trigger AS $$
+	items := []schemaItem{
+		functionItem("_pgpb_notify_cache_invalidate()", `CREATE OR REPLACE FUNCTION _pgpb_notify_cache_invalidate() RETURNS trigger AS $$
 		BEGIN
 			PERFORM pg_notify('cache_invalidate', TG_TABLE_NAME);
 			RETURN NULL;
 		END;
-		$$ LANGUAGE plpgsql`,
-
-		`DROP TRIGGER IF EXISTS _pgpb_cache_invalidate ON "_collections"`,
-		`CREATE TRIGGER _pgpb_cache_invalidate
-			AFTER INSERT OR UPDATE OR DELETE ON "_collections"
-			FOR EACH STATEMENT EXECUTE FUNCTION _pgpb_notify_cache_invalidate()`,
-
-		`DROP TRIGGER IF EXISTS _pgpb_cache_invalidate ON "_params"`,
-		`CREATE TRIGGER _pgpb_cache_invalidate
-			AFTER INSERT OR UPDATE OR DELETE ON "_params"
-			FOR EACH STATEMENT EXECUTE FUNCTION _pgpb_notify_cache_invalidate()`,
+		$$ LANGUAGE plpgsql`),
+		cacheInvalidationTrigger("_collections"),
+		cacheInvalidationTrigger("_params"),
 	}
 
-	if err := execSchemaLocked(b.db, bridgeSchemaLockID, stmts); err != nil {
+	if err := ensureSchema(b.db, bridgeSchemaLockID, items); err != nil {
 		return fmt.Errorf("pgpb bridge: createCacheInvalidationTriggers: %w", err)
 	}
 
 	return nil
+}
+
+// cacheInvalidationTrigger keeps the statement-level NOTIFY trigger on table.
+// It is created (or replaced) only when it is missing or points elsewhere, so
+// an ordinary start takes no lock on the table.
+func cacheInvalidationTrigger(table string) schemaItem {
+	return schemaItem{
+		name: "trigger _pgpb_cache_invalidate on " + table,
+		present: exists(`SELECT EXISTS (
+			SELECT 1 FROM pg_trigger
+			WHERE tgname = '_pgpb_cache_invalidate'
+				AND tgrelid = to_regclass($1)
+				AND tgfoid = to_regprocedure('_pgpb_notify_cache_invalidate()')
+				AND NOT tgisinternal
+		)`, quoteIdent(table)),
+		apply: execAll(`CREATE OR REPLACE TRIGGER _pgpb_cache_invalidate
+			AFTER INSERT OR UPDATE OR DELETE ON ` + quoteIdent(table) + `
+			FOR EACH STATEMENT EXECUTE FUNCTION _pgpb_notify_cache_invalidate()`),
+	}
 }
 
 // listenCacheInvalidation listens on the cache_invalidate channel for
@@ -508,25 +519,3 @@ func mustJSON(v any) json.RawMessage {
 // bridgeSchemaLockID serializes the bridge's DDL across instances.
 var bridgeSchemaLockID = hashJobID("pgpb_bridge_schema")
 
-// execSchemaLocked runs the statements in one transaction under a
-// transaction-level advisory lock. Instances starting at the same time
-// otherwise race on CREATE TABLE IF NOT EXISTS / CREATE OR REPLACE FUNCTION
-// (unique violation on pg_type or "tuple concurrently updated").
-func execSchemaLocked(db *sql.DB, lockID int64, stmts []string) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.Exec("SELECT pg_advisory_xact_lock($1)", lockID); err != nil {
-		return err
-	}
-	for _, stmt := range stmts {
-		if _, err := tx.Exec(stmt); err != nil {
-			return err
-		}
-	}
-
-	return tx.Commit()
-}

@@ -257,16 +257,15 @@ func createMappedSuperuser(app core.App, db *sql.DB, user *core.Record, mappedEm
 }
 
 func ensureAdminMapTable(db *sql.DB) error {
-	_, err := db.Exec(`
-		CREATE TABLE IF NOT EXISTS pgpb_admin_map (
+	return ensureSchema(db, sideTablesLockID, []schemaItem{
+		tableItem("pgpb_admin_map", `CREATE TABLE IF NOT EXISTS pgpb_admin_map (
 			user_id          TEXT PRIMARY KEY,
 			superuser_id     TEXT NOT NULL,
 			user_email       TEXT NOT NULL,
 			last_elevated_at TIMESTAMPTZ DEFAULT NOW(),
 			created_at       TIMESTAMPTZ DEFAULT NOW()
-		)
-	`)
-	return err
+		)`),
+	})
 }
 
 func parseAdminEmails(envVal string) []string {

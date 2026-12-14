@@ -6,22 +6,29 @@ import (
 	"net/url"
 )
 
-// PostgresFunctionShims contains all the CREATE FUNCTION statements needed
-// to provide SQLite-equivalent functions in PostgreSQL.
-// These must run before any PocketBase migration.
-var PostgresFunctionShims = []string{
+// functionShims are the objects that provide SQLite-equivalent functions in
+// PostgreSQL. They must exist before any PocketBase migration runs. Each is
+// created only when missing or different (see ensureSchema).
+var functionShims = []schemaItem{
 	// pgcrypto extension for gen_random_bytes
-	`CREATE EXTENSION IF NOT EXISTS "pgcrypto"`,
+	{
+		name:    "extension pgcrypto",
+		present: exists(`SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto')`),
+		apply:   execAll(`CREATE EXTENSION IF NOT EXISTS "pgcrypto"`),
+	},
 
 	// Equality operator + hash operator class for json type.
 	// PostgreSQL has no native json = json operator, which breaks SELECT DISTINCT
 	// on any table with JSON columns (PocketBase's json field type).
 	// DISTINCT requires both an equality operator and a hash function.
-	`CREATE OR REPLACE FUNCTION pgpb_json_eq(a json, b json) RETURNS boolean AS $fn$
+	functionItem("pgpb_json_eq(json, json)", `CREATE OR REPLACE FUNCTION pgpb_json_eq(a json, b json) RETURNS boolean AS $fn$
 	SELECT a::text = b::text
-	$fn$ LANGUAGE SQL IMMUTABLE STRICT`,
+	$fn$ LANGUAGE SQL IMMUTABLE STRICT`),
 
-	`DO $$ BEGIN
+	{
+		name:    "operator =(json, json)",
+		present: exists(`SELECT to_regoperator('=(json,json)') IS NOT NULL`),
+		apply: execAll(`DO $$ BEGIN
 		CREATE OPERATOR = (
 			LEFTARG = json,
 			RIGHTARG = json,
@@ -29,40 +36,48 @@ var PostgresFunctionShims = []string{
 			COMMUTATOR = =
 		);
 	EXCEPTION WHEN duplicate_function THEN NULL;
-	END $$`,
+	END $$`),
+	},
 
-	`CREATE OR REPLACE FUNCTION pgpb_json_hash(j json) RETURNS integer AS $fn$
+	functionItem("pgpb_json_hash(json)", `CREATE OR REPLACE FUNCTION pgpb_json_hash(j json) RETURNS integer AS $fn$
 	SELECT hashtext(j::text)
-	$fn$ LANGUAGE SQL IMMUTABLE STRICT`,
+	$fn$ LANGUAGE SQL IMMUTABLE STRICT`),
 
-	`DO $$ BEGIN
+	{
+		name:    "operator class pgpb_json_ops",
+		present: exists(`SELECT EXISTS (SELECT 1 FROM pg_opclass WHERE opcname = 'pgpb_json_ops')`),
+		apply: execAll(`DO $$ BEGIN
 		CREATE OPERATOR CLASS pgpb_json_ops DEFAULT FOR TYPE json USING hash AS
 			OPERATOR 1 = (json, json),
 			FUNCTION 1 pgpb_json_hash(json);
 	EXCEPTION WHEN duplicate_object THEN NULL;
-	END $$`,
+	END $$`),
+	},
 
 	// Equality operator for (text, json) — PocketBase stores some relation fields
 	// as JSON type. When PB generates JOINs like "roles.id = users.role",
 	// PostgreSQL has no = operator for (text, json). This operator extracts the
 	// JSON scalar as unquoted text for comparison.
-	`CREATE OR REPLACE FUNCTION pgpb_text_eq_json(a text, b json) RETURNS boolean AS $fn$
+	functionItem("pgpb_text_eq_json(text, json)", `CREATE OR REPLACE FUNCTION pgpb_text_eq_json(a text, b json) RETURNS boolean AS $fn$
 	BEGIN
 		RETURN a = (b #>> '{}');
 	EXCEPTION WHEN others THEN
 		RETURN false;
 	END;
-	$fn$ LANGUAGE plpgsql IMMUTABLE`,
+	$fn$ LANGUAGE plpgsql IMMUTABLE`),
 
-	`CREATE OR REPLACE FUNCTION pgpb_json_eq_text(a json, b text) RETURNS boolean AS $fn$
+	functionItem("pgpb_json_eq_text(json, text)", `CREATE OR REPLACE FUNCTION pgpb_json_eq_text(a json, b text) RETURNS boolean AS $fn$
 	BEGIN
 		RETURN (a #>> '{}') = b;
 	EXCEPTION WHEN others THEN
 		RETURN false;
 	END;
-	$fn$ LANGUAGE plpgsql IMMUTABLE`,
+	$fn$ LANGUAGE plpgsql IMMUTABLE`),
 
-	`DO $$ BEGIN
+	{
+		name:    "operator =(text, json)",
+		present: exists(`SELECT to_regoperator('=(text,json)') IS NOT NULL`),
+		apply: execAll(`DO $$ BEGIN
 		CREATE OPERATOR = (
 			LEFTARG = text,
 			RIGHTARG = json,
@@ -70,9 +85,13 @@ var PostgresFunctionShims = []string{
 			COMMUTATOR = =
 		);
 	EXCEPTION WHEN duplicate_function THEN NULL;
-	END $$`,
+	END $$`),
+	},
 
-	`DO $$ BEGIN
+	{
+		name:    "operator =(json, text)",
+		present: exists(`SELECT to_regoperator('=(json,text)') IS NOT NULL`),
+		apply: execAll(`DO $$ BEGIN
 		CREATE OPERATOR = (
 			LEFTARG = json,
 			RIGHTARG = text,
@@ -80,38 +99,43 @@ var PostgresFunctionShims = []string{
 			COMMUTATOR = =
 		);
 	EXCEPTION WHEN duplicate_function THEN NULL;
-	END $$`,
+	END $$`),
+	},
 
 	// Case-insensitive collation (SQLite NOCASE equivalent)
-	`DO $$ BEGIN
+	{
+		name:    "collation nocase",
+		present: exists(`SELECT EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'nocase')`),
+		apply: execAll(`DO $$ BEGIN
 		CREATE COLLATION IF NOT EXISTS "nocase" (
 			provider = icu,
 			locale = 'und-u-ks-level2',
 			deterministic = false
 		);
 	EXCEPTION WHEN duplicate_object THEN NULL;
-	END $$`,
+	END $$`),
+	},
 
 	// hex(bytea) -> text (SQLite built-in)
-	`CREATE OR REPLACE FUNCTION hex(data bytea)
+	functionItem("hex(bytea)", `CREATE OR REPLACE FUNCTION hex(data bytea)
 	RETURNS text
 	LANGUAGE SQL
 	IMMUTABLE
 	AS $fn$
 		SELECT encode(data, 'hex')
-	$fn$`,
+	$fn$`),
 
 	// randomblob(integer) -> bytea (SQLite built-in)
-	`CREATE OR REPLACE FUNCTION randomblob(length integer)
+	functionItem("randomblob(integer)", `CREATE OR REPLACE FUNCTION randomblob(length integer)
 	RETURNS bytea
 	LANGUAGE SQL
 	VOLATILE
 	AS $fn$
 		SELECT gen_random_bytes(length)
-	$fn$`,
+	$fn$`),
 
 	// uuid_generate_v7() -> uuid (RFC 9562 UUIDv7)
-	`CREATE OR REPLACE FUNCTION uuid_generate_v7()
+	functionItem("uuid_generate_v7()", `CREATE OR REPLACE FUNCTION uuid_generate_v7()
 	RETURNS uuid
 	AS $fn$
 	BEGIN
@@ -130,32 +154,30 @@ var PostgresFunctionShims = []string{
 	END
 	$fn$
 	LANGUAGE plpgsql
-	VOLATILE`,
+	VOLATILE`),
 
 	// json_valid(text) -> boolean (SQLite built-in)
-	`CREATE OR REPLACE FUNCTION json_valid(text) RETURNS boolean AS $fn$
+	functionItem("json_valid(text)", `CREATE OR REPLACE FUNCTION json_valid(text) RETURNS boolean AS $fn$
 	BEGIN
 		PERFORM $1::jsonb;
 		RETURN TRUE;
 	EXCEPTION WHEN others THEN
 		RETURN FALSE;
 	END;
-	$fn$ LANGUAGE plpgsql IMMUTABLE`,
+	$fn$ LANGUAGE plpgsql IMMUTABLE`),
 
-	// Drop all prior json_extract variants before re-creating with correct return type.
-	// pg6 used quoted "JSON_EXTRACT", pg7 returned text, pg8 returns jsonb.
-	// PG blocks return type changes on CREATE OR REPLACE, so DROP first.
-	`DROP FUNCTION IF EXISTS "JSON_EXTRACT"(jsonb, text)`,
-	`DROP FUNCTION IF EXISTS "JSON_EXTRACT"(text, text)`,
-	`DROP FUNCTION IF EXISTS json_extract(jsonb, text)`,
-	`DROP FUNCTION IF EXISTS json_extract(json, text)`,
-	`DROP FUNCTION IF EXISTS json_extract(text, text)`,
+	// pg6 used quoted "JSON_EXTRACT"; remove those when an old database still
+	// has them. pg7 returned text, pg8 returns jsonb: functionItem replaces a
+	// changed definition and drops first only when the return type changed
+	// and nothing depends on the function.
+	absentFunctionItem(`"JSON_EXTRACT"(jsonb, text)`),
+	absentFunctionItem(`"JSON_EXTRACT"(text, text)`),
 
 	// json_extract(jsonb, text) -> text (SQLite JSON_EXTRACT compatibility)
 	// PocketBase's SimpleFieldResolver hardcodes JSON_EXTRACT() for data.* filters
 	// (e.g., log queries with data.status = 200). This shim translates to PostgreSQL's
 	// jsonb path extraction, returning text to match SQLite's behavior.
-	`CREATE OR REPLACE FUNCTION json_extract(p_input jsonb, p_path text) RETURNS jsonb AS $fn$
+	functionItem("json_extract(jsonb, text)", `CREATE OR REPLACE FUNCTION json_extract(p_input jsonb, p_path text) RETURNS jsonb AS $fn$
 	DECLARE
 		pg_path text[];
 	BEGIN
@@ -165,46 +187,46 @@ var PostgresFunctionShims = []string{
 	EXCEPTION WHEN others THEN
 		RETURN NULL;
 	END;
-	$fn$ LANGUAGE plpgsql IMMUTABLE`,
+	$fn$ LANGUAGE plpgsql IMMUTABLE`),
 
 	// json_extract(json, text) -> jsonb (overload for JSON-typed columns like _logs.data)
-	`CREATE OR REPLACE FUNCTION json_extract(p_input json, p_path text) RETURNS jsonb AS $fn$
+	functionItem("json_extract(json, text)", `CREATE OR REPLACE FUNCTION json_extract(p_input json, p_path text) RETURNS jsonb AS $fn$
 	BEGIN
 		RETURN json_extract(p_input::jsonb, p_path);
 	EXCEPTION WHEN others THEN
 		RETURN NULL;
 	END;
-	$fn$ LANGUAGE plpgsql IMMUTABLE`,
+	$fn$ LANGUAGE plpgsql IMMUTABLE`),
 
 	// json_extract(text, text) -> jsonb (overload for text columns)
-	`CREATE OR REPLACE FUNCTION json_extract(p_input text, p_path text) RETURNS jsonb AS $fn$
+	functionItem("json_extract(text, text)", `CREATE OR REPLACE FUNCTION json_extract(p_input text, p_path text) RETURNS jsonb AS $fn$
 	BEGIN
 		RETURN json_extract(p_input::jsonb, p_path);
 	EXCEPTION WHEN others THEN
 		RETURN NULL;
 	END;
-	$fn$ LANGUAGE plpgsql IMMUTABLE`,
+	$fn$ LANGUAGE plpgsql IMMUTABLE`),
 
 	// json_query_or_null(jsonb, text) -> jsonb (safe JSON path extraction)
-	`CREATE OR REPLACE FUNCTION json_query_or_null(p_input jsonb, p_query text) RETURNS jsonb AS $fn$
+	functionItem("json_query_or_null(jsonb, text)", `CREATE OR REPLACE FUNCTION json_query_or_null(p_input jsonb, p_query text) RETURNS jsonb AS $fn$
 		SELECT JSON_QUERY(p_input, p_query)
-	$fn$ LANGUAGE sql IMMUTABLE`,
+	$fn$ LANGUAGE sql IMMUTABLE`),
 
 	// json_query_or_null(anyelement, text) -> jsonb (polymorphic overload)
-	`CREATE OR REPLACE FUNCTION json_query_or_null(p_input anyelement, p_query text) RETURNS jsonb AS $fn$
+	functionItem("json_query_or_null(anyelement, text)", `CREATE OR REPLACE FUNCTION json_query_or_null(p_input anyelement, p_query text) RETURNS jsonb AS $fn$
 	BEGIN
 		RETURN JSON_QUERY(p_input::text::jsonb, p_query);
 	EXCEPTION WHEN others THEN
 		RETURN NULL;
 	END;
-	$fn$ LANGUAGE plpgsql STABLE`,
+	$fn$ LANGUAGE plpgsql STABLE`),
 
 	// strftime(format, time_value) -> text (SQLite strftime compatibility)
 	// Translates common SQLite format specifiers to PostgreSQL to_char patterns.
 	// SQLite evaluates dates in UTC, so the function pins its own timezone to UTC:
 	// values without an offset are read as UTC and the result is formatted in UTC,
 	// whatever the server or session timezone is.
-	`CREATE OR REPLACE FUNCTION strftime(format text, time_value text DEFAULT NULL)
+	functionItem("strftime(text, text)", `CREATE OR REPLACE FUNCTION strftime(format text, time_value text DEFAULT NULL)
 	RETURNS text AS $fn$
 	DECLARE
 		pg_format text;
@@ -236,7 +258,7 @@ var PostgresFunctionShims = []string{
 	EXCEPTION WHEN others THEN
 		RETURN NULL;
 	END;
-	$fn$ LANGUAGE plpgsql STABLE SET timezone = 'UTC'`,
+	$fn$ LANGUAGE plpgsql STABLE SET timezone = 'UTC'`),
 }
 
 // BootstrapFunctions creates all PostgreSQL function shims required by PocketBase.
@@ -272,9 +294,11 @@ func BootstrapFunctions(connString string, dbName string) error {
 		}
 	}
 
-	// One transaction under an advisory lock: instances starting together
-	// otherwise race on CREATE OR REPLACE FUNCTION ("tuple concurrently updated").
-	if err := execSchemaLocked(db, bootstrapLockID, PostgresFunctionShims); err != nil {
+	// Missing or changed objects are created in one transaction under an
+	// advisory lock: instances starting together otherwise race on CREATE OR
+	// REPLACE FUNCTION ("tuple concurrently updated"). An unchanged database
+	// sees no DDL.
+	if err := ensureSchema(db, bootstrapLockID, functionShims); err != nil {
 		return fmt.Errorf("pgpb: failed to execute function shims: %w", err)
 	}
 

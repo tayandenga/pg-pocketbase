@@ -2,29 +2,37 @@ package pgpb
 
 import (
 	"context"
-	"time"
-
 	"database/sql"
-	"github.com/jackc/pgx/v5/pgconn"
 	"net/url"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/router"
 )
 
 // serveTestApp runs the OnServe hooks (bridge, temp KV, backup lock, ...)
 // without opening an HTTP listener.
 func serveTestApp(t *testing.T, app *pocketbase.PocketBase) {
 	t.Helper()
-	r, err := apis.NewRouter(app)
+	r, err := newTestRouter(app)
 	if err != nil {
 		t.Fatalf("router: %v", err)
 	}
-	if err := app.OnServe().Trigger(&core.ServeEvent{App: app, Router: r}); err != nil {
+	if err := triggerServe(app, r); err != nil {
 		t.Fatalf("serve hooks: %v", err)
 	}
+}
+
+func newTestRouter(app *pocketbase.PocketBase) (*router.Router[*core.RequestEvent], error) {
+	return apis.NewRouter(app)
+}
+
+func triggerServe(app *pocketbase.PocketBase, r *router.Router[*core.RequestEvent]) error {
+	return app.OnServe().Trigger(&core.ServeEvent{App: app, Router: r})
 }
 
 // withQueryParam returns pgURL with one extra query parameter.

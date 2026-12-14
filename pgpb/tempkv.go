@@ -23,15 +23,17 @@ func NewTempKV(db *sql.DB) *TempKV {
 }
 
 func (kv *TempKV) createTable() error {
-	_, err := kv.db.Exec(`
-		CREATE TABLE IF NOT EXISTS "_pgpb_temp_kv" (
+	return ensureSchema(kv.db, sideTablesLockID, []schemaItem{
+		tableItem("_pgpb_temp_kv", `CREATE TABLE IF NOT EXISTS "_pgpb_temp_kv" (
 			"key"        TEXT PRIMARY KEY,
 			"value"      TEXT NOT NULL,
 			"expires_at" TIMESTAMPTZ NOT NULL
-		)
-	`)
-	return err
+		)`),
+	})
 }
+
+// sideTablesLockID serializes the creation of the overlay's side tables.
+var sideTablesLockID = hashJobID("pgpb_side_tables")
 
 // Set stores a key-value pair with a TTL.
 func (kv *TempKV) Set(key, value string, ttl time.Duration) error {
