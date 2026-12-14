@@ -21,7 +21,9 @@ import (
 // expression is reduced to one value per row: the first in the sort
 // direction, ignoring NULLs. For a single relation that is its only value;
 // for a multiple relation it is the lowest (ASC) or highest (DESC) one.
-// SQLite takes the value of an arbitrary joined row in that case.
+// SQLite takes the value of an arbitrary joined row in that case. A row
+// without any related value sorts as NULL, first ascending and last
+// descending, as SQLite orders NULLs (PostgreSQL's default is the reverse).
 func deduplicateJoinedQuery(r *RecordFieldResolver, query *dbx.SelectQuery) {
 	info := query.Info()
 	if len(info.GroupBy) > 0 {
@@ -85,5 +87,10 @@ func groupedSortExpr(expr string, plain *regexp.Regexp) string {
 		}
 	}
 
-	return "(array_agg(" + value + " ORDER BY " + value + " " + dir + " NULLS LAST))[1] " + dir
+	nulls := " NULLS FIRST"
+	if dir == "DESC" {
+		nulls = " NULLS LAST"
+	}
+
+	return "(array_agg(" + value + " ORDER BY " + value + " " + dir + " NULLS LAST))[1] " + dir + nulls
 }

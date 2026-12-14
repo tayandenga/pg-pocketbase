@@ -111,6 +111,16 @@ func TestSortOnJoinedQueries(t *testing.T) {
 		{"view, relation field", "posts_view", url.Values{"sort": {"author.name"}, "filter": {"author.name != ''"}}, []string{"two", "three", "one"}, nil, 3, false},
 		{"view, multi relation field", "posts_view", url.Values{"sort": {"tags.name"}, "filter": {"author.name != ''"}}, []string{"two", "one", "three"}, nil, 3, false},
 		{"view, relation field desc, page 1", "posts_view", url.Values{"sort": {"-author.name"}, "filter": {"author.name != ''"}, "perPage": {"2"}}, []string{"one", "three"}, nil, 3, false},
+		// "four" has no author and no tags, and only a superuser passes the
+		// list rule for it: SQLite puts a missing related value first
+		// ascending and last descending.
+		{"missing relation", "posts", url.Values{"sort": {"author.name"}}, []string{"four", "two", "three", "one"}, nil, 4, true},
+		{"missing relation desc", "posts", url.Values{"sort": {"-author.name"}}, []string{"one", "three", "two", "four"}, nil, 4, true},
+		{"missing multi relation", "posts", url.Values{"sort": {"tags.name,title"}}, []string{"four", "two", "one", "three"}, nil, 4, true},
+		{"missing multi relation desc", "posts", url.Values{"sort": {"-tags.name,title"}}, []string{"three", "one", "two", "four"}, nil, 4, true},
+		{"missing relation, :each", "posts", url.Values{"sort": {"author.name"}, "filter": {"labels:each != 'z'"}}, []string{"four", "two", "three", "one"}, nil, 4, true},
+		{"missing relation desc, :each", "posts", url.Values{"sort": {"-author.name"}, "filter": {"labels:each != 'z'"}}, []string{"one", "three", "two", "four"}, nil, 4, true},
+		{"missing relation, page 1", "posts", url.Values{"sort": {"author.name"}, "perPage": {"1"}}, []string{"four"}, nil, 4, true},
 	}
 
 	for _, s := range scenarios {
@@ -144,8 +154,9 @@ func mustCollection(t *testing.T, app core.App, name string) *core.Collection {
 	return c
 }
 
-// seedSortFixture: three authors, five tags, three posts whose list rule
-// joins the author relation, and a view over the posts.
+// seedSortFixture: three authors, five tags, four posts whose list rule
+// joins the author relation (the fourth has no author and no tags, so only
+// a superuser lists it), and a view over the posts.
 func seedSortFixture(t *testing.T, app core.App) {
 	t.Helper()
 	save := func(m core.Model) {
@@ -201,11 +212,14 @@ func seedSortFixture(t *testing.T, app core.App) {
 		{"one", "Zed", 1, []string{"c", "d"}, []string{"x"}},
 		{"two", "Amy", 2, []string{"a", "b"}, []string{"x", "y"}},
 		{"three", "Bob", 2, []string{"e"}, []string{"x"}},
+		{"four", "", 3, nil, nil},
 	} {
 		r := core.NewRecord(posts)
 		r.Set("title", p.title)
 		r.Set("rank", p.rank)
-		r.Set("author", ids[p.author])
+		if p.author != "" {
+			r.Set("author", ids[p.author])
+		}
 		tagIds := []string{}
 		for _, tag := range p.tags {
 			tagIds = append(tagIds, ids["tag_"+tag])
