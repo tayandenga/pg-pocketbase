@@ -444,15 +444,13 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 		Id: "pgpb_bridge_start",
 		Func: func(e *core.ServeEvent) error {
 			if err := bridge.createTables(); err != nil {
-				return fmt.Errorf("pgpb bridge: %w", err)
+				return err
 			}
 
 			// Install triggers on _collections and _params (settings) for database-level
 			// cache invalidation (catches migrations, direct SQL, all write paths).
 			if err := bridge.createCacheInvalidationTriggers(); err != nil {
-				slog.Warn("pgpb bridge: failed to create cache invalidation triggers (non-fatal)",
-					slog.String("error", err.Error()),
-				)
+				return err
 			}
 
 			bridge.broker = app.SubscriptionsBroker()
