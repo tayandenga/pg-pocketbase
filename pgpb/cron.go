@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"hash/fnv"
 	"log/slog"
+	"time"
 )
 
 // WithAdvisoryLock wraps a cron function with pg_try_advisory_lock to ensure
@@ -36,18 +37,25 @@ func WithAdvisoryLock(db *sql.DB, jobID string, fn func()) func() {
 	}
 }
 
+// lockAcquireTimeout bounds getting a connection for a lock, trying the
+// lock and releasing it: a full lock pool must not hang the caller.
+var lockAcquireTimeout = 10 * time.Second
+
 // trySessionLock takes a session advisory lock on one dedicated connection and
 // returns a function that releases it on that same connection. A session lock
 // belongs to the connection that took it, so locking and unlocking through a
 // pooled *sql.DB can run on two different connections and leave the lock held.
 func trySessionLock(db *sql.DB, lockKey int64) (unlock func(), acquired bool, err error) {
-	ctx := context.Background()
-	conn, err := db.Conn(ctx)
+	acquireCtx, cancelAcquire := context.WithTimeout(context.Background(), lockAcquireTimeout)
+	defer cancelAcquire()
+
+	conn, err := db.Conn(acquireCtx)
 	if err != nil {
 		return nil, false, err
 	}
 
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", lockKey).Scan(&acquired); err != nil {
+	if err := conn.QueryRowContext(acquireCtx, "SELECT pg_try_advisory_lock($1)", lockKey).Scan(&acquired); err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		_ = conn.Close()
 		return nil, false, err
 	}
@@ -57,7 +65,9 @@ func trySessionLock(db *sql.DB, lockKey int64) (unlock func(), acquired bool, er
 	}
 
 	return func() {
-		if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", lockKey); err != nil {
+		releaseCtx, cancelRelease := context.WithTimeout(context.Background(), lockAcquireTimeout)
+		defer cancelRelease()
+		if _, err := conn.ExecContext(releaseCtx, "SELECT pg_advisory_unlock($1)", lockKey); err != nil {
 			slog.Warn("pgpb: failed to release advisory lock",
 				slog.Int64("lockKey", lockKey),
 				slog.String("error", err.Error()),
