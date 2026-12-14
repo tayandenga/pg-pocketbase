@@ -26,10 +26,11 @@ func BindBackupLock(app *pocketbase.PocketBase, db *sql.DB) {
 	app.OnBackupCreate().Bind(&hook.Handler[*core.BackupEvent]{
 		Id: "pgpb_backup_lock",
 		Func: func(e *core.BackupEvent) error {
-			if err := tryAcquire(db, backupKey); err != nil {
+			unlock, err := tryAcquire(db, backupKey)
+			if err != nil {
 				return err
 			}
-			defer release(db, backupKey)
+			defer unlock()
 			return e.Next()
 		},
 		Priority: -999, // run first
@@ -38,34 +39,27 @@ func BindBackupLock(app *pocketbase.PocketBase, db *sql.DB) {
 	app.OnBackupRestore().Bind(&hook.Handler[*core.BackupEvent]{
 		Id: "pgpb_restore_lock",
 		Func: func(e *core.BackupEvent) error {
-			if err := tryAcquire(db, restoreKey); err != nil {
+			unlock, err := tryAcquire(db, restoreKey)
+			if err != nil {
 				return err
 			}
-			defer release(db, restoreKey)
+			defer unlock()
 			return e.Next()
 		},
 		Priority: -999,
 	})
 }
 
-func tryAcquire(db *sql.DB, lockKey int64) error {
-	var acquired bool
-	if err := db.QueryRow("SELECT pg_try_advisory_lock($1)", lockKey).Scan(&acquired); err != nil {
+func tryAcquire(db *sql.DB, lockKey int64) (unlock func(), err error) {
+	unlock, acquired, err := trySessionLock(db, lockKey)
+	if err != nil {
 		slog.Warn("pgpb: failed to acquire backup advisory lock",
 			slog.String("error", err.Error()),
 		)
-		return errors.New("try again later - another backup/restore operation has already been started")
+		return nil, errors.New("try again later - another backup/restore operation has already been started")
 	}
 	if !acquired {
-		return errors.New("try again later - another backup/restore operation has already been started")
+		return nil, errors.New("try again later - another backup/restore operation has already been started")
 	}
-	return nil
-}
-
-func release(db *sql.DB, lockKey int64) {
-	if _, err := db.Exec("SELECT pg_advisory_unlock($1)", lockKey); err != nil {
-		slog.Warn("pgpb: failed to release backup advisory lock",
-			slog.String("error", err.Error()),
-		)
-	}
+	return unlock, nil
 }

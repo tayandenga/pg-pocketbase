@@ -19,12 +19,13 @@ func TestBackupLock_AcquireAndRelease(t *testing.T) {
 	lockKey := hashJobID("test_backup_lock")
 
 	// Acquire lock
-	if err := tryAcquire(db, lockKey); err != nil {
+	unlock, err := tryAcquire(db, lockKey)
+	if err != nil {
 		t.Fatalf("tryAcquire failed: %v", err)
 	}
 
 	// Release lock
-	release(db, lockKey)
+	unlock()
 }
 
 func TestBackupLock_PreventsConcurrent(t *testing.T) {
@@ -41,12 +42,13 @@ func TestBackupLock_PreventsConcurrent(t *testing.T) {
 	lockKey := hashJobID("test_backup_concurrent")
 
 	// First connection acquires
-	if err := tryAcquire(db1, lockKey); err != nil {
+	unlock1, err := tryAcquire(db1, lockKey)
+	if err != nil {
 		t.Fatalf("first acquire failed: %v", err)
 	}
 
 	// Second connection should fail
-	err := tryAcquire(db2, lockKey)
+	_, err = tryAcquire(db2, lockKey)
 	if err == nil {
 		t.Fatal("second acquire should fail while first holds lock")
 	}
@@ -55,13 +57,14 @@ func TestBackupLock_PreventsConcurrent(t *testing.T) {
 	}
 
 	// Release first lock
-	release(db1, lockKey)
+	unlock1()
 
 	// Now second connection should succeed
-	if err := tryAcquire(db2, lockKey); err != nil {
+	unlock2, err := tryAcquire(db2, lockKey)
+	if err != nil {
 		t.Fatalf("second acquire should succeed after release: %v", err)
 	}
-	release(db2, lockKey)
+	unlock2()
 }
 
 func TestBackupLock_BackupAndRestoreIndependent(t *testing.T) {
@@ -79,17 +82,19 @@ func TestBackupLock_BackupAndRestoreIndependent(t *testing.T) {
 	restoreKey := hashJobID(restoreLockID)
 
 	// Acquire backup lock
-	if err := tryAcquire(db1, backupKey); err != nil {
+	unlockBackup, err := tryAcquire(db1, backupKey)
+	if err != nil {
 		t.Fatalf("backup lock failed: %v", err)
 	}
 
 	// Restore lock should be independent
-	if err := tryAcquire(db2, restoreKey); err != nil {
+	unlockRestore, err := tryAcquire(db2, restoreKey)
+	if err != nil {
 		t.Fatalf("restore lock should be independent from backup lock: %v", err)
 	}
 
-	release(db1, backupKey)
-	release(db2, restoreKey)
+	unlockBackup()
+	unlockRestore()
 }
 
 func TestBackupLock_ConcurrentRace(t *testing.T) {
@@ -115,12 +120,12 @@ func TestBackupLock_ConcurrentRace(t *testing.T) {
 			connDB := openTestDB(t, pgURL, dbName)
 			defer connDB.Close()
 
-			err := tryAcquire(connDB, lockKey)
+			unlock, err := tryAcquire(connDB, lockKey)
 			if err == nil {
 				atomic.AddInt64(&acquired, 1)
 				// Hold the lock briefly
 				time.Sleep(50 * time.Millisecond)
-				release(connDB, lockKey)
+				unlock()
 			}
 		}()
 	}
