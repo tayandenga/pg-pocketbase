@@ -11,7 +11,7 @@ import (
 // so a validity check ANDed with a cast may run the cast on invalid JSON.
 var andThenJSONCast = regexp.MustCompile(`(?i)\bAND\s+jsonb?_typeof\(`)
 
-func TestJSONExpressionsDoNotRelyOnAndOrder(t *testing.T) {
+func TestPostgresJSONExpressionsDoNotRelyOnAndOrder(t *testing.T) {
 	for name, sql := range map[string]string{
 		"JSONEach":        JSONEach("c"),
 		"JSONArrayLength": JSONArrayLength("c"),

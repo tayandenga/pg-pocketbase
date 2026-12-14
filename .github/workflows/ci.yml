@@ -19,6 +19,8 @@ jobs:
           POSTGRES_USER: pgpb
           POSTGRES_PASSWORD: pgpb
           POSTGRES_DB: pgpb
+          TZ: Pacific/Auckland
+          PGTZ: Pacific/Auckland
         options: >-
           --health-cmd "pg_isready -U pgpb"
           --health-interval 2s
@@ -37,10 +39,18 @@ jobs:
       - name: Setup PocketBase overlay
         run: make setup
 
+      - name: Check the test server is not in UTC
+        run: |
+          zone=$(psql "postgres://pgpb:pgpb@localhost:5432/pgpb?sslmode=disable" -Atc 'SHOW timezone')
+          echo "server time zone: $zone"
+          test "$zone" != UTC && test "$zone" != Etc/UTC
+
       - name: Run PostgreSQL tests
         env:
           PG_TEST_URL: postgres://pgpb:pgpb@localhost:5432?sslmode=disable
-        run: go test -tags postgres -count=1 -race -v ./pgpb/
+          # the client runs in a zone other than the server's, and neither is UTC
+          TZ: America/Los_Angeles
+        run: make test-pg
 
       - name: Build
         run: |

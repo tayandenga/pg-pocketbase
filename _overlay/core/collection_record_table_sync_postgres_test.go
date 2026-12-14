@@ -11,7 +11,7 @@ import (
 // so a validity check ANDed with a cast may run the cast on invalid JSON.
 var andThenJSONCast = regexp.MustCompile(`(?i)\bAND\s+jsonb?_typeof\(`)
 
-func TestConversionSQLDoesNotRelyOnAndOrder(t *testing.T) {
+func TestPostgresConversionSQLDoesNotRelyOnAndOrder(t *testing.T) {
 	for name, sql := range map[string]string{
 		"singleToMultiple": singleToMultipleSQL("t", "c", "old"),
 		"multipleToSingle": multipleToSingleSQL("t", "c", "old"),
