@@ -14,84 +14,87 @@ import (
 // they are down, and expects the first instance to converge once it listens
 // again, without a restart.
 func TestBridge_ReloadsAfterListenReconnect(t *testing.T) {
-	pgURL := getTestPostgresURL(t)
-	suffix := randomSuffix()
-	dataDB := "pgpb_relisten_" + suffix
-	auxDB := "pgpb_relisten_aux_" + suffix
-	defer func() {
-		dropTestDB(t, pgURL, dataDB)
-		dropTestDB(t, pgURL, auxDB)
-	}()
+	forEachSettingsMode(t, func(t *testing.T, key string) {
+		env := settingsKeyEnv(t, key)
+		pgURL := getTestPostgresURL(t)
+		suffix := randomSuffix()
+		dataDB := "pgpb_relisten_" + suffix
+		auxDB := "pgpb_relisten_aux_" + suffix
+		defer func() {
+			dropTestDB(t, pgURL, dataDB)
+			dropTestDB(t, pgURL, auxDB)
+		}()
 
-	newApp := func(appName string) *pocketbase.PocketBase {
-		app := NewWithPostgres(withQueryParam(t, pgURL, "application_name", appName),
-			WithDataDBName(dataDB), WithAuxDBName(auxDB), WithBridge(),
-			// a long reconnect delay keeps the gap open while the test writes
-			withListenTiming(3*time.Second, 0),
-			WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir()}))
-		if err := app.Bootstrap(); err != nil {
-			t.Fatalf("bootstrap %s: %v", appName, err)
+		newApp := func(appName string) *pocketbase.PocketBase {
+			app := NewWithPostgres(withQueryParam(t, pgURL, "application_name", appName),
+				WithDataDBName(dataDB), WithAuxDBName(auxDB), WithBridge(),
+				// a long reconnect delay keeps the gap open while the test writes
+				withListenTiming(3*time.Second, 0),
+				WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir(), DefaultEncryptionEnv: env}))
+			if err := app.Bootstrap(); err != nil {
+				t.Fatalf("bootstrap %s: %v", appName, err)
+			}
+			serveTestApp(t, app)
+			return app
 		}
-		serveTestApp(t, app)
-		return app
-	}
 
-	a := newApp("pgpb_relisten_a_" + suffix)
-	defer shutdownTestApp(a)
-	b := newApp("pgpb_relisten_b_" + suffix)
-	defer shutdownTestApp(b)
+		a := newApp("pgpb_relisten_a_" + suffix)
+		defer shutdownTestApp(a)
+		b := newApp("pgpb_relisten_b_" + suffix)
+		defer shutdownTestApp(b)
 
-	// b's settings are read where they are loaded: upstream readers
-	// (Clone, MarshalJSON) race with a concurrent reload
-	var bAppName atomic.Value
-	bAppName.Store("")
-	b.OnSettingsReload().BindFunc(func(e *core.SettingsReloadEvent) error {
-		err := e.Next()
-		bAppName.Store(e.App.Settings().Meta.AppName)
-		return err
+		// b's settings are read where they are loaded: upstream readers
+		// (Clone, MarshalJSON) race with a concurrent reload
+		var bAppName atomic.Value
+		bAppName.Store("")
+		b.OnSettingsReload().BindFunc(func(e *core.SettingsReloadEvent) error {
+			err := e.Next()
+			bAppName.Store(e.App.Settings().Meta.AppName)
+			return err
+		})
+
+		admin := adminDB(t, pgURL)
+		var killed int
+		if err := admin.QueryRow(`
+			SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+			WHERE application_name = $1 AND query LIKE 'LISTEN %'`, "pgpb_relisten_b_"+suffix).Scan(&killed); err != nil {
+			t.Fatal(err)
+		}
+		if killed != bridgeListenConns {
+			t.Fatalf("expected to kill %d LISTEN connections, killed %d", bridgeListenConns, killed)
+		}
+
+		// changes made while b does not listen
+		col := core.NewBaseCollection("relisten_" + suffix)
+		if err := a.Save(col); err != nil {
+			t.Fatalf("create collection: %v", err)
+		}
+		settings, err := a.Settings().Clone()
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings.Meta.AppName = "relisten-" + suffix
+		if err := a.Save(settings); err != nil {
+			t.Fatalf("save settings: %v", err)
+		}
+
+		if _, err := b.FindCachedCollectionByNameOrId(col.Name); err == nil {
+			t.Fatal("b saw the collection while its listeners were down; the gap was not real")
+		}
+
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			_, colErr := b.FindCachedCollectionByNameOrId(col.Name)
+			appName := bAppName.Load().(string)
+			if colErr == nil && appName == "relisten-"+suffix {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("b did not converge: collection err %v, app name %q", colErr, appName)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 	})
-
-	admin := adminDB(t, pgURL)
-	var killed int
-	if err := admin.QueryRow(`
-		SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
-		WHERE application_name = $1 AND query LIKE 'LISTEN %'`, "pgpb_relisten_b_"+suffix).Scan(&killed); err != nil {
-		t.Fatal(err)
-	}
-	if killed != bridgeListenConns {
-		t.Fatalf("expected to kill %d LISTEN connections, killed %d", bridgeListenConns, killed)
-	}
-
-	// changes made while b does not listen
-	col := core.NewBaseCollection("relisten_" + suffix)
-	if err := a.Save(col); err != nil {
-		t.Fatalf("create collection: %v", err)
-	}
-	settings, err := a.Settings().Clone()
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings.Meta.AppName = "relisten-" + suffix
-	if err := a.Save(settings); err != nil {
-		t.Fatalf("save settings: %v", err)
-	}
-
-	if _, err := b.FindCachedCollectionByNameOrId(col.Name); err == nil {
-		t.Fatal("b saw the collection while its listeners were down; the gap was not real")
-	}
-
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		_, colErr := b.FindCachedCollectionByNameOrId(col.Name)
-		appName := bAppName.Load().(string)
-		if colErr == nil && appName == "relisten-"+suffix {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("b did not converge: collection err %v, app name %q", colErr, appName)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
 }
 
 // TestBridge_ListenPingKeepsQuietConnection: a silent LISTEN connection is
