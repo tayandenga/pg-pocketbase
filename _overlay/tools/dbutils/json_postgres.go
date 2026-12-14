@@ -11,10 +11,15 @@ import (
 
 // JSONEach returns a PostgreSQL jsonb_array_elements_text expression with
 // normalizations for non-json columns.
+//
+// The validity check and the cast are separate CASE branches: PostgreSQL
+// evaluates CASE branches in order but does not define the evaluation order
+// of the operands of AND, so "valid AND jsonb_typeof(x::jsonb)" may cast an
+// invalid value and fail.
 func JSONEach(column string) string {
 	return fmt.Sprintf(
-		`jsonb_array_elements_text(CASE WHEN ([[%s]] IS JSON OR json_valid([[%s]]::text)) AND jsonb_typeof([[%s]]::jsonb) = 'array' THEN [[%s]]::jsonb ELSE jsonb_build_array([[%s]]) END)`,
-		column, column, column, column, column,
+		`jsonb_array_elements_text(CASE WHEN NOT ([[%s]] IS JSON OR json_valid([[%s]]::text)) THEN jsonb_build_array([[%s]]) WHEN jsonb_typeof([[%s]]::jsonb) = 'array' THEN [[%s]]::jsonb ELSE jsonb_build_array([[%s]]) END)`,
+		column, column, column, column, column, column,
 	)
 }
 
@@ -41,7 +46,7 @@ func JsonArrayExistsStr(column string, strValue string) dbx.Expression {
 // Returns 0 for empty string or NULL column values.
 func JSONArrayLength(column string) string {
 	return fmt.Sprintf(
-		`(CASE WHEN ([[%s]] IS JSON OR JSON_VALID([[%s]]::text)) AND jsonb_typeof([[%s]]::jsonb) = 'array' THEN jsonb_array_length([[%s]]::jsonb) ELSE 0 END)`,
+		`(CASE WHEN NOT ([[%s]] IS JSON OR JSON_VALID([[%s]]::text)) THEN 0 WHEN jsonb_typeof([[%s]]::jsonb) = 'array' THEN jsonb_array_length([[%s]]::jsonb) ELSE 0 END)`,
 		column, column, column, column,
 	)
 }

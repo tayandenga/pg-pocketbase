@@ -29,18 +29,21 @@ func postSyncOptimize(app *BaseApp) {
 // multiple column (JSON array).
 //
 // Same result as the SQLite statement: empty -> [], a json array is kept,
-// anything else becomes a one element array.
+// anything else becomes a one element array. Validity and the cast are
+// separate CASE branches (see dbutils.JSONEach).
 func singleToMultipleSQL(table, column, oldColumn string) string {
 	return fmt.Sprintf(
 		`UPDATE {{%s}} SET [[%s]] = (
 			CASE
 				WHEN COALESCE([[%s]]::text, '') = '' THEN '[]'::json
-				WHEN json_valid([[%s]]::text) AND json_typeof([[%s]]::text::json) = 'array' THEN [[%s]]::text::json
+				WHEN NOT json_valid([[%s]]::text) THEN json_build_array([[%s]])
+				WHEN json_typeof([[%s]]::text::json) = 'array' THEN [[%s]]::text::json
 				ELSE json_build_array([[%s]])
 			END
 		)`,
 		table,
 		column,
+		oldColumn,
 		oldColumn,
 		oldColumn,
 		oldColumn,
@@ -59,13 +62,15 @@ func multipleToSingleSQL(table, column, oldColumn string) string {
 		`UPDATE {{%s}} SET [[%s]] = (
 			CASE
 				WHEN COALESCE([[%s]]::text, '[]') = '[]' THEN ''
-				WHEN json_valid([[%s]]::text) AND json_typeof([[%s]]::text::json) = 'array'
+				WHEN NOT json_valid([[%s]]::text) THEN [[%s]]::text
+				WHEN json_typeof([[%s]]::text::json) = 'array'
 					THEN COALESCE(([[%s]]::text::json) ->> -1, '')
 				ELSE [[%s]]::text
 			END
 		)`,
 		table,
 		column,
+		oldColumn,
 		oldColumn,
 		oldColumn,
 		oldColumn,

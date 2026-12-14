@@ -1,0 +1,23 @@
+//go:build postgres
+
+package dbutils
+
+import (
+	"regexp"
+	"testing"
+)
+
+// PostgreSQL does not define the evaluation order of the operands of AND,
+// so a validity check ANDed with a cast may run the cast on invalid JSON.
+var andThenJSONCast = regexp.MustCompile(`(?i)\bAND\s+jsonb?_typeof\(`)
+
+func TestJSONExpressionsDoNotRelyOnAndOrder(t *testing.T) {
+	for name, sql := range map[string]string{
+		"JSONEach":        JSONEach("c"),
+		"JSONArrayLength": JSONArrayLength("c"),
+	} {
+		if andThenJSONCast.MatchString(sql) {
+			t.Errorf("%s guards a JSON cast with AND:\n%s", name, sql)
+		}
+	}
+}
