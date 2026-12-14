@@ -135,16 +135,34 @@ func assertEncryptedSettings(t *testing.T, db *sql.DB, key, wantAppName string) 
 	}
 }
 
+// saveAppName saves the settings with a new app name. The copy is made
+// with Merge, which reads under the settings lock; Clone and direct field
+// reads also touch fields a concurrent reload (the instance's own bridge
+// trigger) writes without it.
 func saveAppName(t *testing.T, app core.App, name string) {
 	t.Helper()
-	settings, err := app.Settings().Clone()
-	if err != nil {
+	settings := &core.Settings{}
+	if err := settings.Merge(app.Settings()); err != nil {
 		t.Fatal(err)
 	}
 	settings.Meta.AppName = name
 	if err := app.Save(settings); err != nil {
 		t.Fatalf("save settings: %v", err)
 	}
+}
+
+// appNameOf reads the loaded app name under the settings lock.
+func appNameOf(t *testing.T, app core.App) string {
+	t.Helper()
+	var doc struct {
+		Meta struct {
+			AppName string `json:"appName"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal([]byte(app.Settings().String()), &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Meta.AppName
 }
 
 // reshapeAsPG1 turns a database created by this version into the shape
@@ -189,7 +207,7 @@ func TestSettingsEncryption_BootsFromEmpty(t *testing.T) {
 	if err := app.ReloadSettings(); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if got := app.Settings().Meta.AppName; got != "enc-empty" {
+	if got := appNameOf(t, app); got != "enc-empty" {
 		t.Fatalf("app name after reload %q", got)
 	}
 	assertEncryptedSettings(t, db, testSettingsKey, "enc-empty")
@@ -219,7 +237,7 @@ func TestSettingsEncryption_SecondInstanceSeesChange(t *testing.T) {
 		if err := a.ReloadSettings(); err != nil {
 			t.Fatalf("reload a: %v", err)
 		}
-		if got := a.Settings().Meta.AppName; got != want {
+		if got := appNameOf(t, a); got != want {
 			t.Fatalf("a after reload: app name %q, want %q", got, want)
 		}
 
@@ -286,7 +304,7 @@ func TestSettingsEncryption_KeyAddedLater(t *testing.T) {
 
 	t.Setenv(env, testSettingsKey)
 	app := mustStartSettingsApp(t, dbs, env, "")
-	if got := app.Settings().Meta.AppName; got != "before-key" {
+	if got := appNameOf(t, app); got != "before-key" {
 		t.Fatalf("app name after adding the key %q", got)
 	}
 	saveAppName(t, app, "after-key")
@@ -300,7 +318,7 @@ func TestSettingsEncryption_KeyAddedLater(t *testing.T) {
 		t.Fatalf("restart with the key: %v", err)
 	}
 	defer shutdownTestApp(again)
-	if got := again.Settings().Meta.AppName; got != "after-key" {
+	if got := appNameOf(t, again); got != "after-key" {
 		t.Fatalf("app name after restart %q", got)
 	}
 }
