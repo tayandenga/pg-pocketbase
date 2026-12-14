@@ -3,7 +3,9 @@
 package migrations
 
 import (
+	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -14,10 +16,7 @@ import (
 )
 
 func TestPostgresNormalizationIndexesRespectSchemaAndConstraints(t *testing.T) {
-	dsn := os.Getenv("PG_TEST_URL")
-	if dsn == "" {
-		t.Fatal("PG_TEST_URL must name a dedicated disposable PostgreSQL server")
-	}
+	dsn := disposableTestDatabase(t)
 	db, err := core.DefaultDBConnect(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -95,4 +94,37 @@ func TestPostgresNormalizationIndexesRespectSchemaAndConstraints(t *testing.T) {
 			t.Fatal("exact modeled index identity must match")
 		}
 	}
+}
+
+// disposableTestDatabase creates a fresh database on the PG_TEST_URL server
+// and drops it when the test ends, so the test does not depend on a database
+// named after the connecting user.
+func disposableTestDatabase(t *testing.T) string {
+	t.Helper()
+	base := os.Getenv("PG_TEST_URL")
+	if base == "" {
+		t.Fatal("PG_TEST_URL must name a dedicated disposable PostgreSQL server")
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/postgres"
+	admin, err := sql.Open("pgx", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.Close() })
+	name := fmt.Sprintf("pgpb_migrations_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(`CREATE DATABASE "` + name + `"`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		admin.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, name)
+		if _, err := admin.Exec(`DROP DATABASE IF EXISTS "` + name + `"`); err != nil {
+			t.Logf("drop %s: %v", name, err)
+		}
+	})
+	u.Path = "/" + name
+	return u.String()
 }
