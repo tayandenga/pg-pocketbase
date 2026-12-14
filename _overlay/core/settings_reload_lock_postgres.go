@@ -4,10 +4,12 @@ package core
 
 import "sync"
 
-// settingsReloadLocks holds one mutex per settings object
-// (*Settings -> *sync.Mutex). A transaction runs on a copy of the app
-// (createTxApp) that shares the app's *Settings, so a reload through the
-// copy and a reload through the app take the same mutex.
+// settingsReloadLocks holds one mutex per app (*Settings -> *sync.Mutex),
+// keyed by the *Settings NewBaseApp put into app.settings. A reload installs
+// a new *Settings (see settings_access_postgres.go) but never writes that
+// field, and a transaction runs on a copy of the app (createTxApp) that
+// carries the same value, so a reload through the copy and a reload through
+// the app take the same mutex.
 var settingsReloadLocks sync.Map
 
 // lockSettingsReload serializes ReloadSettings per app and its
@@ -24,7 +26,7 @@ var settingsReloadLocks sync.Map
 // settings waits on itself, because the save reloads them again. Settings
 // saved inside a transaction reload after the commit, outside it.
 func lockSettingsReload(app *BaseApp) (unlock func()) {
-	mu, _ := settingsReloadLocks.LoadOrStore(app.Settings(), &sync.Mutex{})
+	mu, _ := settingsReloadLocks.LoadOrStore(app.settings, &sync.Mutex{})
 	m := mu.(*sync.Mutex)
 	m.Lock()
 	return m.Unlock

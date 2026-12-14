@@ -1,6 +1,6 @@
 --- upstream/core/settings_query.go
 +++ pocketbase/core/settings_query.go
-@@ -27,19 +27,26 @@
+@@ -27,25 +27,33 @@
  //
  // If no settings were stored it will persist the current app ones.
  func (app *BaseApp) ReloadSettings() error {
@@ -30,3 +30,11 @@
  
  	event := new(SettingsReloadEvent)
  	event.App = app
+ 
+ 	return app.OnSettingsReload().Trigger(event, func(e *SettingsReloadEvent) error {
+-		return e.App.Settings().loadParam(e.App, param)
++		// see settings_access_{sqlite,postgres}.go
++		return installSettingsParam(app, e, param)
+ 	})
+ }
+ 

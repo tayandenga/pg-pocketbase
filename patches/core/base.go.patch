@@ -8,10 +8,72 @@
  	"errors"
  	"fmt"
  	"log"
-@@ -1255,42 +1254,10 @@
+@@ -630,10 +629,9 @@
+ 	return app.config.IsDev
+ }
+ 
+-// Settings returns the loaded app settings.
+-func (app *BaseApp) Settings() *Settings {
+-	return app.settings
+-}
++// Settings is defined in build-tag files:
++//   settings_access_sqlite.go   (//go:build !postgres)
++//   settings_access_postgres.go (//go:build postgres)
+ 
+ // Store returns the app runtime store.
+ func (app *BaseApp) Store() *store.Store[string, any] {
+@@ -748,15 +746,16 @@
+ // NB! Make sure to call Close() on the returned result
+ // after you are done working with it.
+ func (app *BaseApp) NewFilesystem() (fsys *filesystem.System, err error) {
+-	if app.settings != nil && app.settings.S3.Enabled {
++	settings := app.Settings()
++	if settings != nil && settings.S3.Enabled {
+ 		// S3
+ 		fsys, err = filesystem.NewS3(
+-			app.settings.S3.Bucket,
+-			app.settings.S3.Region,
+-			app.settings.S3.Endpoint,
+-			app.settings.S3.AccessKey,
+-			app.settings.S3.Secret,
+-			app.settings.S3.ForcePathStyle,
++			settings.S3.Bucket,
++			settings.S3.Region,
++			settings.S3.Endpoint,
++			settings.S3.AccessKey,
++			settings.S3.Secret,
++			settings.S3.ForcePathStyle,
+ 		)
+ 	} else {
+ 		// local filesystem
+@@ -801,14 +800,15 @@
+ // NB! Make sure to call Close() on the returned result
+ // after you are done working with it.
+ func (app *BaseApp) NewBackupsFilesystem() (*filesystem.System, error) {
+-	if app.settings != nil && app.settings.Backups.S3.Enabled {
++	settings := app.Settings()
++	if settings != nil && settings.Backups.S3.Enabled {
+ 		return filesystem.NewS3(
+-			app.settings.Backups.S3.Bucket,
+-			app.settings.Backups.S3.Region,
+-			app.settings.Backups.S3.Endpoint,
+-			app.settings.Backups.S3.AccessKey,
+-			app.settings.Backups.S3.Secret,
+-			app.settings.Backups.S3.ForcePathStyle,
++			settings.Backups.S3.Bucket,
++			settings.Backups.S3.Region,
++			settings.Backups.S3.Endpoint,
++			settings.Backups.S3.AccessKey,
++			settings.Backups.S3.Secret,
++			settings.Backups.S3.ForcePathStyle,
+ 		)
+ 	}
+ 
+@@ -1254,43 +1254,11 @@
+ // -------------------------------------------------------------------
  // Helpers
  // -------------------------------------------------------------------
- 
+-
 -func (app *BaseApp) initDataDB() error {
 -	dbPath := filepath.Join(app.DataDir(), dataDBFilename)
 -
@@ -22,7 +84,7 @@
 -	concurrentDB.DB().SetMaxOpenConns(app.config.DataMaxOpenConns)
 -	concurrentDB.DB().SetMaxIdleConns(app.config.DataMaxIdleConns)
 -	concurrentDB.DB().SetConnMaxIdleTime(3 * time.Minute)
--
+ 
 -	nonconcurrentDB, err := app.config.DBConnect(dbPath)
 -	if err != nil {
 -		return err
@@ -54,7 +116,7 @@
  var sqlLogReplacements = []struct {
  	pattern     *regexp.Regexp
  	replacement string
-@@ -1315,32 +1282,7 @@
+@@ -1315,33 +1283,8 @@
  	return sql
  }
  
@@ -78,17 +140,18 @@
 -	nonconcurrentDB.DB().SetMaxOpenConns(1)
 -	nonconcurrentDB.DB().SetMaxIdleConns(1)
 -	nonconcurrentDB.DB().SetConnMaxIdleTime(3 * time.Minute)
--
++// initAuxDB is defined in the same build-tag files as initDataDB.
+ 
 -	app.auxConcurrentDB = concurrentDB
 -	app.auxNonconcurrentDB = nonconcurrentDB
 -
 -	return nil
 -}
-+// initAuxDB is defined in the same build-tag files as initDataDB.
- 
+-
  // @todo remove after refactoring the FilesManager interface
  func supportFiles(m Model) bool {
-@@ -1448,23 +1390,11 @@
+ 	var collection *Collection
+@@ -1448,23 +1391,11 @@
  		Priority: 999,
  	})
  
@@ -97,16 +160,16 @@
 -		if execErr != nil {
 -			app.Logger().Warn("Failed to run periodic PRAGMA wal_checkpoint for the main DB", slog.String("error", execErr.Error()))
 -		}
--
--		_, execErr = app.AuxNonconcurrentDB().NewQuery("PRAGMA wal_checkpoint(TRUNCATE)").Execute()
--		if execErr != nil {
--			app.Logger().Warn("Failed to run periodic PRAGMA wal_checkpoint for the auxiliary DB", slog.String("error", execErr.Error()))
--		}
 +	// DB optimize cron is defined in build-tag files:
 +	//   base_db_init_sqlite.go   -> PRAGMA wal_checkpoint + PRAGMA optimize
 +	//   base_db_init_postgres.go -> VACUUM ANALYZE
 +	app.registerDBOptimizeCron()
  
+-		_, execErr = app.AuxNonconcurrentDB().NewQuery("PRAGMA wal_checkpoint(TRUNCATE)").Execute()
+-		if execErr != nil {
+-			app.Logger().Warn("Failed to run periodic PRAGMA wal_checkpoint for the auxiliary DB", slog.String("error", execErr.Error()))
+-		}
+-
 -		_, execErr = app.NonconcurrentDB().NewQuery("PRAGMA optimize").Execute()
 -		if execErr != nil {
 -			app.Logger().Warn("Failed to run periodic PRAGMA optimize", slog.String("error", execErr.Error()))
