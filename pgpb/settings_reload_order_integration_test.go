@@ -86,3 +86,136 @@ func TestReloadSettings_ReadsUnderTheReloadLock(t *testing.T) {
 		t.Fatalf("app name %q after both reloads, want the stored %q", got, "third")
 	}
 }
+
+// TestReloadSettings_TransactionAppSharesTheReloadLock: a transaction runs
+// on a copy of the app that shares its settings. A reload through that copy
+// and a reload through the app write the same settings, so they must not
+// run at the same time.
+func TestReloadSettings_TransactionAppSharesTheReloadLock(t *testing.T) {
+	pgURL := getTestPostgresURL(t)
+	suffix := randomSuffix()
+	dataDB, auxDB := "pgpb_reloadtx_"+suffix, "pgpb_reloadtx_aux_"+suffix
+
+	app := NewWithPostgres(pgURL, WithDataDBName(dataDB), WithAuxDBName(auxDB),
+		WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir()}))
+	if err := app.Bootstrap(); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	defer func() {
+		shutdownTestApp(app)
+		dropTestDB(t, pgURL, dataDB)
+		dropTestDB(t, pgURL, auxDB)
+	}()
+
+	var armed atomic.Bool
+	var inside, overlaps atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	app.OnSettingsReload().BindFunc(func(e *core.SettingsReloadEvent) error {
+		if inside.Add(1) > 1 {
+			overlaps.Add(1)
+		}
+		defer inside.Add(-1)
+		if armed.CompareAndSwap(true, false) {
+			close(entered)
+			<-release
+		}
+		return e.Next()
+	})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	// the reload through the transaction's app holds the lock in its hook
+	armed.Store(true)
+	go func() {
+		defer wg.Done()
+		err := app.RunInTransaction(func(txApp core.App) error {
+			return txApp.ReloadSettings()
+		})
+		if err != nil {
+			t.Errorf("reload in transaction: %v", err)
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the transaction's reload never reached its hook")
+	}
+
+	go func() {
+		defer wg.Done()
+		if err := app.ReloadSettings(); err != nil {
+			t.Errorf("reload: %v", err)
+		}
+	}()
+	time.Sleep(300 * time.Millisecond)
+
+	close(release)
+	wg.Wait()
+
+	if n := overlaps.Load(); n != 0 {
+		t.Fatalf("the app's reload ran while the transaction's reload was running (%d overlap)", n)
+	}
+}
+
+// TestReloadSettings_SaveInTransactionWhileAReloadRuns: settings saved in a
+// transaction reload after the commit and wait for a reload that is running
+// on another goroutine; nothing waits on itself.
+func TestReloadSettings_SaveInTransactionWhileAReloadRuns(t *testing.T) {
+	pgURL := getTestPostgresURL(t)
+	suffix := randomSuffix()
+	dataDB, auxDB := "pgpb_reloadsave_"+suffix, "pgpb_reloadsave_aux_"+suffix
+
+	app := NewWithPostgres(pgURL, WithDataDBName(dataDB), WithAuxDBName(auxDB),
+		WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir()}))
+	if err := app.Bootstrap(); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	defer func() {
+		shutdownTestApp(app)
+		dropTestDB(t, pgURL, dataDB)
+		dropTestDB(t, pgURL, auxDB)
+	}()
+
+	var armed atomic.Bool
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	app.OnSettingsReload().BindFunc(func(e *core.SettingsReloadEvent) error {
+		if armed.CompareAndSwap(true, false) {
+			close(entered)
+			<-release
+		}
+		return e.Next()
+	})
+
+	armed.Store(true)
+	reloadDone := make(chan error, 1)
+	go func() { reloadDone <- app.ReloadSettings() }()
+	<-entered
+
+	saveDone := make(chan error, 1)
+	go func() {
+		saveDone <- app.RunInTransaction(func(txApp core.App) error {
+			s := txApp.Settings()
+			s.Meta.AppName = "saved-in-tx"
+			return txApp.Save(s)
+		})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	close(release)
+
+	for name, ch := range map[string]chan error{"reload": reloadDone, "save": saveDone} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s did not finish", name)
+		}
+	}
+	if got := app.Settings().Meta.AppName; got != "saved-in-tx" {
+		t.Fatalf("app name %q, want %q", got, "saved-in-tx")
+	}
+}
