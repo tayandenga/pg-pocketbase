@@ -17,17 +17,17 @@ import (
 )
 
 const (
-	sharedBridgeChannel      = "pb_bridge_shared"
-	cacheInvalidateChannel   = "cache_invalidate"
+	sharedBridgeChannel    = "pb_bridge_shared"
+	cacheInvalidateChannel = "cache_invalidate"
 
 	heartbeatInterval = 30 * time.Second
 	heartbeatTTL      = 40 * time.Second
 
-	msgTypeSubscriptionUpsert   = "subscription_upsert"
-	msgTypeSubscriptionDelete   = "subscription_delete"
-	msgTypeChannelOffline       = "channel_offline"
-	msgTypeCollectionUpdated    = "collection_updated"
-	msgTypeSettingsUpdated      = "settings_updated"
+	msgTypeSubscriptionUpsert = "subscription_upsert"
+	msgTypeSubscriptionDelete = "subscription_delete"
+	msgTypeChannelOffline     = "channel_offline"
+	msgTypeCollectionUpdated  = "collection_updated"
+	msgTypeSettingsUpdated    = "settings_updated"
 
 	// Maximum NOTIFY payload is 8000 bytes.
 	maxNotifyPayload = 7500
@@ -44,7 +44,7 @@ type bridgeMessage struct {
 
 // directMessage is sent via NOTIFY on instance-specific channels.
 type directMessage struct {
-	ClientID string              `json:"client_id"`
+	ClientID string                `json:"client_id"`
 	Message  subscriptions.Message `json:"message"`
 }
 
@@ -518,4 +518,3 @@ func mustJSON(v any) json.RawMessage {
 
 // bridgeSchemaLockID serializes the bridge's DDL across instances.
 var bridgeSchemaLockID = hashJobID("pgpb_bridge_schema")
-

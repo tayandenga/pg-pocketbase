@@ -7,8 +7,8 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/pocketbase/dbx"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pocketbase/dbx"
 )
 
 var reDBNotExist = regexp.MustCompile(`database ".+" does not exist`)
