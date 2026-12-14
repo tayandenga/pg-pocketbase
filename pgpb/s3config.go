@@ -56,10 +56,15 @@ func BindS3AutoConfig(app *pocketbase.PocketBase) {
 	app.OnServe().Bind(&hook.Handler[*core.ServeEvent]{
 		Id: "pgpb_s3_autoconfig",
 		Func: func(e *core.ServeEvent) error {
+			// change a copy and save it: the save reloads the settings,
+			// and request goroutines read the current ones without a lock
+			s := &core.Settings{}
+			if err := s.Merge(app.Settings()); err != nil {
+				return err
+			}
 			changed := false
 
 			if cfg := parseS3EnvConfig("PB_S3_"); cfg != nil {
-				s := app.Settings()
 				s.S3.Enabled = cfg.Enabled
 				s.S3.Endpoint = cfg.Endpoint
 				s.S3.Bucket = cfg.Bucket
@@ -75,7 +80,6 @@ func BindS3AutoConfig(app *pocketbase.PocketBase) {
 			}
 
 			if cfg := parseS3EnvConfig("PB_BACKUPS_S3_"); cfg != nil {
-				s := app.Settings()
 				s.Backups.S3.Enabled = cfg.Enabled
 				s.Backups.S3.Endpoint = cfg.Endpoint
 				s.Backups.S3.Bucket = cfg.Bucket
@@ -91,7 +95,7 @@ func BindS3AutoConfig(app *pocketbase.PocketBase) {
 			}
 
 			if changed {
-				if err := app.Save(app.Settings()); err != nil {
+				if err := app.Save(s); err != nil {
 					slog.Warn("pgpb: failed to save S3 settings", slog.String("error", err.Error()))
 				}
 			}
