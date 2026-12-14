@@ -6,7 +6,7 @@ func initParamsSQL() string {
 	return `
 		CREATE TABLE {{_params}} (
 			[[id]]      TEXT PRIMARY KEY DEFAULT ('r'||lower(hex(randomblob(7)))) NOT NULL,
-			[[value]]   JSON DEFAULT NULL,
+			[[value]]   TEXT DEFAULT NULL,
 			[[created]] TEXT DEFAULT (to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MSZ')) NOT NULL,
 			[[updated]] TEXT DEFAULT (to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MSZ')) NOT NULL
 		);
