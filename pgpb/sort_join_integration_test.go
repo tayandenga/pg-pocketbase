@@ -19,7 +19,9 @@ import (
 // that references a relation, a view collection and pagination with and
 // without skipTotal. PostgreSQL rejects ORDER BY expressions that are not
 // in the select list of a DISTINCT query (42P10). The expected orders are
-// the ones SQLite returns for the same data.
+// the ones SQLite returns for the same data, except the last scenario: for
+// a multiple relation whose stored ids are not in name order SQLite sorts
+// by the first stored id and PostgreSQL by the lowest name.
 func TestSortOnJoinedQueries(t *testing.T) {
 	pgURL := getTestPostgresURL(t)
 	suffix := randomSuffix()
@@ -113,14 +115,19 @@ func TestSortOnJoinedQueries(t *testing.T) {
 		{"view, relation field desc, page 1", "posts_view", url.Values{"sort": {"-author.name"}, "filter": {"author.name != ''"}, "perPage": {"2"}}, []string{"one", "three"}, nil, 3, false},
 		// "four" has no author and no tags, and only a superuser passes the
 		// list rule for it: SQLite puts a missing related value first
-		// ascending and last descending.
-		{"missing relation", "posts", url.Values{"sort": {"author.name"}}, []string{"four", "two", "three", "one"}, nil, 4, true},
-		{"missing relation desc", "posts", url.Values{"sort": {"-author.name"}}, []string{"one", "three", "two", "four"}, nil, 4, true},
-		{"missing multi relation", "posts", url.Values{"sort": {"tags.name,title"}}, []string{"four", "two", "one", "three"}, nil, 4, true},
-		{"missing multi relation desc", "posts", url.Values{"sort": {"-tags.name,title"}}, []string{"three", "one", "two", "four"}, nil, 4, true},
-		{"missing relation, :each", "posts", url.Values{"sort": {"author.name"}, "filter": {"labels:each != 'z'"}}, []string{"four", "two", "three", "one"}, nil, 4, true},
-		{"missing relation desc, :each", "posts", url.Values{"sort": {"-author.name"}, "filter": {"labels:each != 'z'"}}, []string{"one", "three", "two", "four"}, nil, 4, true},
-		{"missing relation, page 1", "posts", url.Values{"sort": {"author.name"}, "perPage": {"1"}}, []string{"four"}, nil, 4, true},
+		// ascending and last descending. ("five" is left out here, see the
+		// last scenario.)
+		{"missing relation", "posts", url.Values{"filter": {"title != 'five'"}, "sort": {"author.name"}}, []string{"four", "two", "three", "one"}, nil, 4, true},
+		{"missing relation desc", "posts", url.Values{"filter": {"title != 'five'"}, "sort": {"-author.name"}}, []string{"one", "three", "two", "four"}, nil, 4, true},
+		{"missing multi relation", "posts", url.Values{"filter": {"title != 'five'"}, "sort": {"tags.name,title"}}, []string{"four", "two", "one", "three"}, nil, 4, true},
+		{"missing multi relation desc", "posts", url.Values{"filter": {"title != 'five'"}, "sort": {"-tags.name,title"}}, []string{"three", "one", "two", "four"}, nil, 4, true},
+		{"missing relation, :each", "posts", url.Values{"sort": {"author.name"}, "filter": {"labels:each != 'z' && title != 'five'"}}, []string{"four", "two", "three", "one"}, nil, 4, true},
+		{"missing relation desc, :each", "posts", url.Values{"sort": {"-author.name"}, "filter": {"labels:each != 'z' && title != 'five'"}}, []string{"one", "three", "two", "four"}, nil, 4, true},
+		{"missing relation, page 1", "posts", url.Values{"filter": {"title != 'five'"}, "sort": {"author.name"}, "perPage": {"1"}}, []string{"four"}, nil, 4, true},
+		// "five" stores its tags as [d, b]. PostgreSQL sorts it by the lowest
+		// name (b); SQLite takes the first stored id (d) and returns
+		// two, one, five, three.
+		{"multi relation stored out of name order", "posts", url.Values{"sort": {"tags.name,title"}, "filter": {"author.name != '' || title = 'five'"}}, []string{"two", "five", "one", "three"}, nil, 4, true},
 	}
 
 	for _, s := range scenarios {
@@ -155,8 +162,9 @@ func mustCollection(t *testing.T, app core.App, name string) *core.Collection {
 }
 
 // seedSortFixture: three authors, five tags, four posts whose list rule
-// joins the author relation (the fourth has no author and no tags, so only
-// a superuser lists it), and a view over the posts.
+// joins the author relation (the fourth has no author and no tags, the
+// fifth no author and its tags stored out of name order; only a superuser
+// lists those two), and a view over the posts.
 func seedSortFixture(t *testing.T, app core.App) {
 	t.Helper()
 	save := func(m core.Model) {
@@ -213,6 +221,7 @@ func seedSortFixture(t *testing.T, app core.App) {
 		{"two", "Amy", 2, []string{"a", "b"}, []string{"x", "y"}},
 		{"three", "Bob", 2, []string{"e"}, []string{"x"}},
 		{"four", "", 3, nil, nil},
+		{"five", "", 4, []string{"d", "b"}, nil},
 	} {
 		r := core.NewRecord(posts)
 		r.Set("title", p.title)

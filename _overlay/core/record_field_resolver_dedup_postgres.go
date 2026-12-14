@@ -21,7 +21,9 @@ import (
 // expression is reduced to one value per row: the first in the sort
 // direction, ignoring NULLs. For a single relation that is its only value;
 // for a multiple relation it is the lowest (ASC) or highest (DESC) one.
-// SQLite takes the value of an arbitrary joined row in that case. A row
+// SQLite takes the value of an arbitrary joined row in that case (in
+// practice the first id stored in the field), so the two differ when the
+// stored ids are not in the order of the sorted value. A row
 // without any related value sorts as NULL, first ascending and last
 // descending, as SQLite orders NULLs (PostgreSQL's default is the reverse).
 func deduplicateJoinedQuery(r *RecordFieldResolver, query *dbx.SelectQuery) {
