@@ -1,6 +1,16 @@
 --- upstream/core/settings_query.go
 +++ pocketbase/core/settings_query.go
-@@ -44,6 +44,9 @@
+@@ -36,14 +36,16 @@
+ 	// no settings were previously stored -> save
+ 	// (ReloadSettings() will be invoked again by a system hook after successful save)
+ 	if param.Id == "" {
+-		// force insert in case the param entry was deleted manually after application start
+-		app.Settings().MarkAsNew()
+-		return app.Save(app.Settings())
++		// see settings_initial_{sqlite,postgres}.go
++		return saveInitialSettings(app)
+ 	}
+ 
  	event := new(SettingsReloadEvent)
  	event.App = app
  
