@@ -94,8 +94,8 @@ func TestBridge_ReloadsAfterListenReconnect(t *testing.T) {
 	}
 }
 
-// TestBridge_PingDetectsDeadListenConnection: a LISTEN connection that is
-// silent is pinged; when the ping fails the loop reconnects.
+// TestBridge_ListenPingKeepsQuietConnection: a silent LISTEN connection is
+// pinged and kept, not dropped and re-established.
 func TestBridge_ListenPingKeepsQuietConnection(t *testing.T) {
 	pgURL := getTestPostgresURL(t)
 	dbName := "pgpb_listen_ping_" + randomSuffix()
@@ -137,4 +137,57 @@ func TestBridge_ListenPingKeepsQuietConnection(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("no notification after pings")
 	}
+}
+
+// TestBridge_TerminateWaitsForReconnectReload kills the LISTEN connections
+// and terminates the app while the reload that follows the reconnect is
+// running: terminate must return only after the reload finished, or the
+// teardown that follows (ClearBootstrap) pulls the app from under it.
+func TestBridge_TerminateWaitsForReconnectReload(t *testing.T) {
+	pgURL := getTestPostgresURL(t)
+	suffix := randomSuffix()
+	dataDB := "pgpb_termwait_" + suffix
+	auxDB := "pgpb_termwait_aux_" + suffix
+	appName := "pgpb_termwait_" + suffix
+	defer func() {
+		dropTestDB(t, pgURL, dataDB)
+		dropTestDB(t, pgURL, auxDB)
+	}()
+
+	app := NewWithPostgres(withQueryParam(t, pgURL, "application_name", appName),
+		WithDataDBName(dataDB), WithAuxDBName(auxDB), WithBridge(),
+		withListenTiming(50*time.Millisecond, 0),
+		WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir()}))
+	if err := app.Bootstrap(); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	serveTestApp(t, app)
+
+	started := make(chan struct{}, 10)
+	var finished atomic.Bool
+	app.OnSettingsReload().BindFunc(func(e *core.SettingsReloadEvent) error {
+		started <- struct{}{}
+		time.Sleep(500 * time.Millisecond)
+		err := e.Next()
+		finished.Store(true)
+		return err
+	})
+
+	admin := adminDB(t, pgURL)
+	if _, err := admin.Exec(`
+		SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+		WHERE application_name = $1 AND query LIKE 'LISTEN %'`, appName); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no reload after the reconnect")
+	}
+
+	_ = app.OnTerminate().Trigger(&core.TerminateEvent{App: app})
+	if !finished.Load() {
+		t.Fatal("terminate returned while a bridge reload was still running")
+	}
+	_ = app.ClearBootstrap()
 }

@@ -396,6 +396,10 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
+	// loops tracks the bridge goroutines; terminate waits for them, so no
+	// reload or handler runs against an app that is being torn down.
+	var loops sync.WaitGroup
+
 	bridge := &RealtimeBridge{
 		channelID:      genChannelID(),
 		db:             bridgeDB,
@@ -408,6 +412,9 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 	// down. Once it listens again, reload everything those notifications
 	// would have refreshed before trusting the caches again.
 	bridge.onRelisten = func(channel string) {
+		if ctx.Err() != nil {
+			return
+		}
 		switch channel {
 		case sharedBridgeChannel, cacheInvalidateChannel:
 		default:
@@ -451,43 +458,49 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 			bridge.broker = app.SubscriptionsBroker()
 
 			// Start heartbeat
-			go bridge.heartbeatLoop(ctx)
+			loops.Go(func() { bridge.heartbeatLoop(ctx) })
 
 			// Listen on shared channel for collection/settings/subscription broadcasts
 			sharedReady := make(chan struct{})
-			go bridge.listenSharedChannel(ctx, func() {
-				close(sharedReady)
-			}, func(msg bridgeMessage) {
-				handleSharedMessage(app, bridge, msg)
+			loops.Go(func() {
+				bridge.listenSharedChannel(ctx, func() {
+					close(sharedReady)
+				}, func(msg bridgeMessage) {
+					handleSharedMessage(app, bridge, msg)
+				})
 			})
 
 			// Listen on direct channel for client-targeted messages
 			directReady := make(chan struct{})
-			go bridge.listenDirectChannel(ctx, func() {
-				close(directReady)
-			}, func(dm directMessage) {
-				handleDirectMessage(app, bridge, dm)
+			loops.Go(func() {
+				bridge.listenDirectChannel(ctx, func() {
+					close(directReady)
+				}, func(dm directMessage) {
+					handleDirectMessage(app, bridge, dm)
+				})
 			})
 
 			// Listen for trigger-based cache invalidation (database-level safety net)
 			cacheReady := make(chan struct{})
-			go bridge.listenCacheInvalidation(ctx, func() {
-				close(cacheReady)
-			}, func(tableName string) {
-				switch tableName {
-				case "_collections":
-					if err := app.ReloadCachedCollections(); err != nil {
-						slog.Warn("pgpb bridge: trigger-based collection reload failed",
-							slog.String("error", err.Error()),
-						)
+			loops.Go(func() {
+				bridge.listenCacheInvalidation(ctx, func() {
+					close(cacheReady)
+				}, func(tableName string) {
+					switch tableName {
+					case "_collections":
+						if err := app.ReloadCachedCollections(); err != nil {
+							slog.Warn("pgpb bridge: trigger-based collection reload failed",
+								slog.String("error", err.Error()),
+							)
+						}
+					case "_params":
+						if err := app.ReloadSettings(); err != nil {
+							slog.Warn("pgpb bridge: trigger-based settings reload failed",
+								slog.String("error", err.Error()),
+							)
+						}
 					}
-				case "_params":
-					if err := app.ReloadSettings(); err != nil {
-						slog.Warn("pgpb bridge: trigger-based settings reload failed",
-							slog.String("error", err.Error()),
-						)
-					}
-				}
+				})
 			})
 
 			// Wait for listeners to be ready before proceeding
@@ -509,6 +522,7 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 		Id: "pgpb_bridge_stop",
 		Func: func(e *core.TerminateEvent) error {
 			cancel()
+			loops.Wait()
 			bridgeDB.Close()
 			return e.Next()
 		},
