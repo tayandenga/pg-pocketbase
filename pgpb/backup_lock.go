@@ -1,6 +1,7 @@
 package pgpb
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -26,11 +27,13 @@ func BindBackupLock(app *pocketbase.PocketBase, db *sql.DB) {
 	app.OnBackupCreate().Bind(&hook.Handler[*core.BackupEvent]{
 		Id: "pgpb_backup_lock",
 		Func: func(e *core.BackupEvent) error {
-			unlock, err := tryAcquire(db, backupKey)
+			ctx, unlock, err := tryAcquire(e.Context, db, backupKey)
 			if err != nil {
 				return err
 			}
 			defer unlock()
+			// stop the operation when the lock is lost
+			e.Context = ctx
 			return e.Next()
 		},
 		Priority: -999, // run first
@@ -39,27 +42,32 @@ func BindBackupLock(app *pocketbase.PocketBase, db *sql.DB) {
 	app.OnBackupRestore().Bind(&hook.Handler[*core.BackupEvent]{
 		Id: "pgpb_restore_lock",
 		Func: func(e *core.BackupEvent) error {
-			unlock, err := tryAcquire(db, restoreKey)
+			ctx, unlock, err := tryAcquire(e.Context, db, restoreKey)
 			if err != nil {
 				return err
 			}
 			defer unlock()
+			// stop the operation when the lock is lost
+			e.Context = ctx
 			return e.Next()
 		},
 		Priority: -999,
 	})
 }
 
-func tryAcquire(db *sql.DB, lockKey int64) (unlock func(), err error) {
-	unlock, acquired, err := trySessionLock(db, lockKey)
+func tryAcquire(parent context.Context, db *sql.DB, lockKey int64) (ctx context.Context, unlock func(), err error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, unlock, acquired, err := trySessionLock(parent, db, lockKey)
 	if err != nil {
 		slog.Warn("pgpb: failed to acquire backup advisory lock",
 			slog.String("error", err.Error()),
 		)
-		return nil, errors.New("try again later - another backup/restore operation has already been started")
+		return nil, nil, errors.New("try again later - another backup/restore operation has already been started")
 	}
 	if !acquired {
-		return nil, errors.New("try again later - another backup/restore operation has already been started")
+		return nil, nil, errors.New("try again later - another backup/restore operation has already been started")
 	}
-	return unlock, nil
+	return ctx, unlock, nil
 }

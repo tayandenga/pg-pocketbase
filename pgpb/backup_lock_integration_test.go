@@ -1,6 +1,7 @@
 package pgpb
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,7 +20,7 @@ func TestBackupLock_AcquireAndRelease(t *testing.T) {
 	lockKey := hashJobID("test_backup_lock")
 
 	// Acquire lock
-	unlock, err := tryAcquire(db, lockKey)
+	_, unlock, err := tryAcquire(context.Background(), db, lockKey)
 	if err != nil {
 		t.Fatalf("tryAcquire failed: %v", err)
 	}
@@ -42,13 +43,13 @@ func TestBackupLock_PreventsConcurrent(t *testing.T) {
 	lockKey := hashJobID("test_backup_concurrent")
 
 	// First connection acquires
-	unlock1, err := tryAcquire(db1, lockKey)
+	_, unlock1, err := tryAcquire(context.Background(), db1, lockKey)
 	if err != nil {
 		t.Fatalf("first acquire failed: %v", err)
 	}
 
 	// Second connection should fail
-	_, err = tryAcquire(db2, lockKey)
+	_, _, err = tryAcquire(context.Background(), db2, lockKey)
 	if err == nil {
 		t.Fatal("second acquire should fail while first holds lock")
 	}
@@ -60,7 +61,7 @@ func TestBackupLock_PreventsConcurrent(t *testing.T) {
 	unlock1()
 
 	// Now second connection should succeed
-	unlock2, err := tryAcquire(db2, lockKey)
+	_, unlock2, err := tryAcquire(context.Background(), db2, lockKey)
 	if err != nil {
 		t.Fatalf("second acquire should succeed after release: %v", err)
 	}
@@ -82,13 +83,13 @@ func TestBackupLock_BackupAndRestoreIndependent(t *testing.T) {
 	restoreKey := hashJobID(restoreLockID)
 
 	// Acquire backup lock
-	unlockBackup, err := tryAcquire(db1, backupKey)
+	_, unlockBackup, err := tryAcquire(context.Background(), db1, backupKey)
 	if err != nil {
 		t.Fatalf("backup lock failed: %v", err)
 	}
 
 	// Restore lock should be independent
-	unlockRestore, err := tryAcquire(db2, restoreKey)
+	_, unlockRestore, err := tryAcquire(context.Background(), db2, restoreKey)
 	if err != nil {
 		t.Fatalf("restore lock should be independent from backup lock: %v", err)
 	}
@@ -120,7 +121,7 @@ func TestBackupLock_ConcurrentRace(t *testing.T) {
 			connDB := openTestDB(t, pgURL, dbName)
 			defer connDB.Close()
 
-			unlock, err := tryAcquire(connDB, lockKey)
+			_, unlock, err := tryAcquire(context.Background(), connDB, lockKey)
 			if err == nil {
 				atomic.AddInt64(&acquired, 1)
 				// Hold the lock briefly

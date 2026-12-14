@@ -33,7 +33,7 @@ func TestAdvisoryLock_NoLeakOnPooledDB(t *testing.T) {
 		go func() { defer wg.Done(); cron() }()
 		go func() {
 			defer wg.Done()
-			unlock, err := tryAcquire(db, backupKey)
+			_, unlock, err := tryAcquire(context.Background(), db, backupKey)
 			if err != nil {
 				return // held by a concurrent call
 			}
@@ -106,7 +106,7 @@ func TestAdvisoryLock_UnlocksOnLockingConnection(t *testing.T) {
 	})
 
 	t.Run("backup", func(t *testing.T) {
-		unlock, err := tryAcquire(db, hashJobID("conn_backup"))
+		_, unlock, err := tryAcquire(context.Background(), db, hashJobID("conn_backup"))
 		if err != nil {
 			t.Fatal(err)
 		}
