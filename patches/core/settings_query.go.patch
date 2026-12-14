@@ -1,22 +1,32 @@
 --- upstream/core/settings_query.go
 +++ pocketbase/core/settings_query.go
-@@ -36,14 +36,16 @@
+@@ -27,19 +27,26 @@
+ //
+ // If no settings were stored it will persist the current app ones.
+ func (app *BaseApp) ReloadSettings() error {
++	// one reload at a time, from the read on, so the reload that installs
++	// last also read last (see settings_reload_lock_{sqlite,postgres}.go)
++	unlock := lockSettingsReload(app)
++
+ 	param := &Param{}
+ 	err := app.ModelQuery(param).Model(paramsKeySettings, param)
+ 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
++		unlock()
+ 		return err
+ 	}
+ 
  	// no settings were previously stored -> save
  	// (ReloadSettings() will be invoked again by a system hook after successful save)
  	if param.Id == "" {
 -		// force insert in case the param entry was deleted manually after application start
 -		app.Settings().MarkAsNew()
 -		return app.Save(app.Settings())
++		// the save reloads through that hook, which takes the lock again
++		unlock()
 +		// see settings_initial_{sqlite,postgres}.go
 +		return saveInitialSettings(app)
  	}
++	defer unlock()
  
  	event := new(SettingsReloadEvent)
  	event.App = app
- 
-+	// one reload at a time (see settings_reload_lock_{sqlite,postgres}.go)
-+	defer lockSettingsReload(app)()
-+
- 	return app.OnSettingsReload().Trigger(event, func(e *SettingsReloadEvent) error {
- 		return e.App.Settings().loadParam(e.App, param)
- 	})

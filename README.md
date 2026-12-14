@@ -295,6 +295,7 @@ Behaviour that differs from SQLite PocketBase:
 - **Case-insensitive matching follows the database locale.** `~` and `!~` use `ILIKE`. Under a `C` (or `POSIX`) ctype only ASCII letters are folded, which is also what SQLite's `LIKE` does; under an ICU or UTF-8 locale letters like `Ł`/`ł` match too. The `nocase` collation needs a server built with ICU.
 - **`@rowid` has no PostgreSQL equivalent.** Sorting by `@rowid` (the dashboard's default `-@rowid`) is mapped to `created, id` when the collection has a `created` column and to `id` otherwise. Insertion order is therefore approximated by the creation time; a user-defined field named `created` is used too.
 - **Exactly-once cron** needs a claim table; see [Cron Jobs](#cron-jobs).
+- **An `OnSettingsReload` hook must not save the settings.** On PostgreSQL settings reloads are serialized per app (the bridge reloads from its own goroutines), and saving the settings reloads them again, so such a hook waits on itself forever. Save the settings outside the hook.
 - **PocketBase's own test suites** (`apis`, `core`, `forms`, `mails`) are written for SQLite and do not run with the `postgres` tag. A service built on this overlay needs its own PostgreSQL integration tests for the paths it uses.
 
 ## Upstream Sync
