@@ -32,7 +32,14 @@ jobs:
         with:
           go-version: '1.27'
       - name: Setup PocketBase overlay
-        run: make setup
+        # a release commit (scripts/release-dist.sh) already carries the
+        # generated tree, and make setup refuses an existing pocketbase/
+        run: |
+          if [ -d pocketbase ]; then
+            echo "pocketbase/ is committed here; skipping make setup"
+          else
+            make setup
+          fi
       - name: Check the test server is not in UTC
         run: |
           zone=$(psql "postgres://pgpb:pgpb@localhost:5432/pgpb?sslmode=disable" -Atc 'SHOW timezone')
@@ -66,7 +73,14 @@ jobs:
         with:
           go-version: '1.27'
       - name: Setup PocketBase overlay
-        run: make setup
+        # a release commit (scripts/release-dist.sh) already carries the
+        # generated tree, and make setup refuses an existing pocketbase/
+        run: |
+          if [ -d pocketbase ]; then
+            echo "pocketbase/ is committed here; skipping make setup"
+          else
+            make setup
+          fi
       - name: Build
         env:
           CGO_ENABLED: "0"
