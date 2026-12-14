@@ -113,6 +113,8 @@ For your own jobs, `WithAdvisoryLock(db, jobID, fn)` wraps a function so that at
 
 `WithAdvisoryLockContext` gives the job a context that is cancelled when the connection holding the lock dies. The server releases the lock at that moment and another instance may start the job, so a long job should stop when the context is done. Getting a connection and trying the lock gives up after 10 seconds. The lock connection comes from the `*sql.DB` you pass in.
 
+The two runs can overlap. The connection holding the lock is pinged every 5 seconds, and a ping may take up to 5 seconds before it counts as failed, so the job's context is cancelled up to about **10 seconds** after the server released the lock. In that window another instance can already be running the same job. A job with effects that must not happen twice (payments, e-mails, counters) has to be idempotent or claim its work in a table; the advisory lock only keeps the overlap short.
+
 ### Backup Coordination
 
 Backup and restore operations are protected by PostgreSQL advisory locks across replicas. Only one replica can run a backup at a time, preventing concurrent backup corruption. If the connection holding the lock dies, the backup's context is cancelled.
@@ -313,6 +315,8 @@ When PocketBase releases a new version:
 3. Update corresponding `_postgres.go` files if needed
 4. Run `make test-all`
 5. Update `UPSTREAM_VERSION`
+
+**Rolling deploys and the function shims.** Each instance installs its own version of the [shims](#postgresql-function-shims) when the `pgpb:<hash>` marker in the database differs from its own. During a rolling update the old and the new version therefore replace each other's definitions at every start, until only the new version runs. This is harmless while the definitions stay compatible. When a release changes what a shim returns or means, finish the rollout before relying on the new behaviour (or stop the old instances first).
 
 Most upstream changes won't touch translation-surface files. The build-tag architecture means untouched upstream files compile and work without modification.
 
