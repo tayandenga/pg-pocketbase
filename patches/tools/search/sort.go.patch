@@ -5,10 +5,10 @@
  	}
  
 -	// special case for the builtin SQLite rowid column
-+	// special case for the builtin rowid/ctid column
++	// special case for the builtin rowid column (see sort_{sqlite,postgres}.go)
  	if s.Name == rowidSortKey {
 -		return fmt.Sprintf("[[_rowid_]] %s", s.Direction), nil
-+		return fmt.Sprintf("%s %s", rowidSortExpr, s.Direction), nil
++		return rowidSortBuildExpr(fieldResolver, s.Direction), nil
  	}
  
  	result, err := fieldResolver.Resolve(s.Name)

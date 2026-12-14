@@ -63,10 +63,12 @@ func deduplicateJoinedQuery(r *RecordFieldResolver, query *dbx.SelectQuery) {
 	query.OrderBy(orderBy...)
 }
 
-// plainBaseColumnSort matches "[[base.col]] DIR" and "[[base]].[[col]] DIR".
+// plainBaseColumnSort matches "[[base.col]] DIR" and "[[base]].[[col]] DIR",
+// or a comma-separated list of them (the @rowid sort is "created, id").
 func plainBaseColumnSort(base string) *regexp.Regexp {
 	b := regexp.QuoteMeta(base)
-	return regexp.MustCompile(`^(\[\[` + b + `\.\w+\]\]|\[\[` + b + `\]\]\.\[\[\w+\]\])( (?i:ASC|DESC))?$`)
+	col := `(\[\[` + b + `\.\w+\]\]|\[\[` + b + `\]\]\.\[\[\w+\]\])( (?i:ASC|DESC))?`
+	return regexp.MustCompile(`^` + col + `(, ` + col + `)*$`)
 }
 
 // groupedSortExpr reduces a sort expression to one value per group.

@@ -2,5 +2,9 @@
 
 package search
 
-// rowidSortExpr is the SQL expression used for @rowid sorting in SQLite.
-const rowidSortExpr = "[[_rowid_]]"
+import "fmt"
+
+// rowidSortBuildExpr is the sort expression for @rowid in SQLite.
+func rowidSortBuildExpr(fieldResolver FieldResolver, direction string) string {
+	return fmt.Sprintf("[[_rowid_]] %s", direction)
+}
