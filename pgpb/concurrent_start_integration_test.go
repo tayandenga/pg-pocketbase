@@ -30,7 +30,7 @@ func TestConcurrentStart(t *testing.T) {
 	}
 	defer func() {
 		for _, app := range apps {
-			_ = app.ClearBootstrap()
+			shutdownTestApp(app)
 		}
 	}()
 

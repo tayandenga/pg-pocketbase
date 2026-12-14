@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -16,12 +17,13 @@ func TestFieldSingleMultipleChange(t *testing.T) {
 	dataDB := "pgpb_multi_" + suffix
 	auxDB := "pgpb_multi_aux_" + suffix
 
-	app := NewWithPostgres(pgURL, WithDataDBName(dataDB), WithAuxDBName(auxDB))
+	app := NewWithPostgres(pgURL, WithDataDBName(dataDB), WithAuxDBName(auxDB),
+		WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir()}))
 	if err := app.Bootstrap(); err != nil {
 		t.Fatalf("Bootstrap failed: %v", err)
 	}
 	defer func() {
-		_ = app.ClearBootstrap()
+		shutdownTestApp(app)
 		dropTestDB(t, pgURL, dataDB)
 		dropTestDB(t, pgURL, auxDB)
 	}()
