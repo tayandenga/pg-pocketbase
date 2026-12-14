@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase"
@@ -28,6 +29,22 @@ const (
 	DefaultDataMaxIdleConns = 15
 	DefaultAuxMaxOpenConns  = 20
 	DefaultAuxMaxIdleConns  = 3
+
+	// Side pools the overlay opens next to PocketBase's own two.
+	DefaultBridgeMaxOpenConns         = 5
+	DefaultBackupLockMaxOpenConns     = 2
+	DefaultTempKVMaxOpenConns         = 3
+	DefaultAdminElevationMaxOpenConns = 3
+
+	// bridgeListenConns is the number of dedicated LISTEN connections the
+	// bridge keeps (shared channel, direct channel, cache invalidation).
+	bridgeListenConns = 3
+
+	// startupExtraConns covers the short-lived connections a start opens
+	// outside the pools: the function-shim connection and the admin
+	// connection that creates a missing database. They never overlap with
+	// each other, so one is enough.
+	startupExtraConns = 1
 )
 
 // Option configures the PostgreSQL PocketBase instance.
@@ -42,6 +59,14 @@ type pgConfig struct {
 	auxDBName        string
 	enableBridge     bool
 	pbConfig         pocketbase.Config
+
+	bridgeMaxOpenConns         int
+	backupLockMaxOpenConns     int
+	tempKVMaxOpenConns         int
+	adminElevationMaxOpenConns int
+
+	// pools holds the pool sizes passed with WithPoolSizes (zero = not set).
+	pools PoolSizes
 }
 
 func defaultPgConfig() pgConfig {
@@ -52,7 +77,95 @@ func defaultPgConfig() pgConfig {
 		auxMaxIdleConns:  DefaultAuxMaxIdleConns,
 		dataDBName:       "pb_data",
 		auxDBName:        "pb_auxiliary",
+
+		bridgeMaxOpenConns:         DefaultBridgeMaxOpenConns,
+		backupLockMaxOpenConns:     DefaultBackupLockMaxOpenConns,
+		tempKVMaxOpenConns:         DefaultTempKVMaxOpenConns,
+		adminElevationMaxOpenConns: DefaultAdminElevationMaxOpenConns,
 	}
+}
+
+// PoolSizes sets the maximum number of open (and, for the two PocketBase
+// pools, idle) connections of every pool one instance opens. A zero field
+// keeps its default.
+type PoolSizes struct {
+	DataMaxOpen int // PocketBase data pool (default 70)
+	DataMaxIdle int // default 15
+	AuxMaxOpen  int // PocketBase auxiliary pool (logs; default 20)
+	AuxMaxIdle  int // default 3
+
+	Bridge         int // bridge statements, only with WithBridge (default 5)
+	BackupLock     int // backup/restore advisory lock (default 2)
+	TempKV         int // cross-replica temporary key-value store (default 3)
+	AdminElevation int // PGPB_ADMIN_EMAILS elevation (default 3)
+}
+
+// WithPoolSizes sets the pool sizes. It takes precedence over the
+// DataMaxOpenConns/DataMaxIdleConns/AuxMaxOpenConns/AuxMaxIdleConns of a
+// pocketbase.Config passed with WithPocketBaseConfig; fields left at zero
+// fall back to that config and then to the defaults.
+//
+// Every pool opens connections lazily, so a pool that is never used (for
+// example the admin-elevation pool when PGPB_ADMIN_EMAILS is unset) opens none.
+// MaxConnections returns the ceiling for one instance.
+func WithPoolSizes(p PoolSizes) Option {
+	return func(c *pgConfig) { c.pools = p }
+}
+
+// resolvePools applies, in order of precedence, WithPoolSizes, the caller's
+// pocketbase.Config and the defaults.
+func (c *pgConfig) resolvePools() {
+	pick := func(dst *int, values ...int) {
+		for _, v := range values {
+			if v > 0 {
+				*dst = v
+				return
+			}
+		}
+	}
+
+	pick(&c.dataMaxOpenConns, c.pools.DataMaxOpen, c.pbConfig.DataMaxOpenConns)
+	pick(&c.dataMaxIdleConns, c.pools.DataMaxIdle, c.pbConfig.DataMaxIdleConns)
+	pick(&c.auxMaxOpenConns, c.pools.AuxMaxOpen, c.pbConfig.AuxMaxOpenConns)
+	pick(&c.auxMaxIdleConns, c.pools.AuxMaxIdle, c.pbConfig.AuxMaxIdleConns)
+	pick(&c.bridgeMaxOpenConns, c.pools.Bridge)
+	pick(&c.backupLockMaxOpenConns, c.pools.BackupLock)
+	pick(&c.tempKVMaxOpenConns, c.pools.TempKV)
+	pick(&c.adminElevationMaxOpenConns, c.pools.AdminElevation)
+
+	// an idle limit above the open limit is meaningless; database/sql lowers
+	// it too, keep the numbers we log honest
+	c.dataMaxIdleConns = min(c.dataMaxIdleConns, c.dataMaxOpenConns)
+	c.auxMaxIdleConns = min(c.auxMaxIdleConns, c.auxMaxOpenConns)
+}
+
+// maxConnections is the connection formula of one instance:
+//
+//	data + aux + backupLock + tempKV + adminElevation
+//	  + (bridge + 3 LISTEN connections, only with WithBridge)
+//	  + 1 short-lived connection during start
+func (c *pgConfig) maxConnections() int {
+	n := c.dataMaxOpenConns + c.auxMaxOpenConns +
+		c.backupLockMaxOpenConns + c.tempKVMaxOpenConns + c.adminElevationMaxOpenConns +
+		startupExtraConns
+	if c.enableBridge {
+		n += c.bridgeMaxOpenConns + bridgeListenConns
+	}
+	return n
+}
+
+// MaxConnections returns the most PostgreSQL connections one instance built
+// with these options can open at the same time (see maxConnections for the
+// formula). The application's own pools come on top. Multiply by the number
+// of replicas, add any one-off job (migrate) and compare with the server's
+// max_connections minus its superuser_reserved_connections.
+func MaxConnections(opts ...Option) int {
+	cfg := defaultPgConfig()
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	cfg.resolvePools()
+	return cfg.maxConnections()
 }
 
 // WithDataDBName sets the PostgreSQL database name for the main data store.
@@ -89,6 +202,7 @@ func NewWithPostgres(connectionString string, opts ...Option) *pocketbase.Pocket
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	cfg.resolvePools()
 
 	pbCfg := cfg.pbConfig
 	pbCfg.DBConnect = routeDBConnect(connectionString, cfg)
@@ -98,6 +212,25 @@ func NewWithPostgres(connectionString string, opts ...Option) *pocketbase.Pocket
 	pbCfg.AuxMaxIdleConns = cfg.auxMaxIdleConns
 
 	app := pocketbase.NewWithConfig(pbCfg)
+
+	app.OnBootstrap().Bind(&hook.Handler[*core.BootstrapEvent]{
+		Id: "pgpb_log_connection_budget",
+		Func: func(e *core.BootstrapEvent) error {
+			slog.Info("pgpb: connection budget of this instance",
+				slog.Int("max", cfg.maxConnections()),
+				slog.Int("data", cfg.dataMaxOpenConns),
+				slog.Int("aux", cfg.auxMaxOpenConns),
+				slog.Int("backupLock", cfg.backupLockMaxOpenConns),
+				slog.Int("tempKV", cfg.tempKVMaxOpenConns),
+				slog.Int("adminElevation", cfg.adminElevationMaxOpenConns),
+				slog.Bool("bridge", cfg.enableBridge),
+				slog.Int("bridgePool", cfg.bridgeMaxOpenConns),
+				slog.Int("bridgeListen", bridgeListenConns),
+			)
+			return e.Next()
+		},
+		Priority: -1000,
+	})
 
 	// Bootstrap PG functions before migrations run
 	app.OnBootstrap().Bind(&hook.Handler[*core.BootstrapEvent]{
@@ -148,8 +281,9 @@ func bindBackupLock(app *pocketbase.PocketBase, connString string, cfg pgConfig)
 				)
 				return e.Next()
 			}
-			lockDB.SetMaxOpenConns(2)
+			lockDB.SetMaxOpenConns(cfg.backupLockMaxOpenConns)
 			lockDB.SetMaxIdleConns(1)
+			setSidePool(app, "backupLock", lockDB)
 
 			BindBackupLock(app, lockDB)
 
@@ -183,8 +317,9 @@ func bindTempKV(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 		)
 		return
 	}
-	kvDB.SetMaxOpenConns(3)
+	kvDB.SetMaxOpenConns(cfg.tempKVMaxOpenConns)
 	kvDB.SetMaxIdleConns(1)
+	setSidePool(app, "tempKV", kvDB)
 
 	BindTempKV(app, kvDB)
 
@@ -212,8 +347,9 @@ func bindAdminElevation(app *pocketbase.PocketBase, connString string, cfg pgCon
 		)
 		return
 	}
-	elevDB.SetMaxOpenConns(3)
+	elevDB.SetMaxOpenConns(cfg.adminElevationMaxOpenConns)
 	elevDB.SetMaxIdleConns(1)
+	setSidePool(app, "adminElevation", elevDB)
 
 	BindAdminElevation(app, elevDB)
 
@@ -241,8 +377,9 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 	if err != nil {
 		panic("pgpb: failed to open bridge database: " + err.Error())
 	}
-	bridgeDB.SetMaxOpenConns(5)
-	bridgeDB.SetMaxIdleConns(2)
+	bridgeDB.SetMaxOpenConns(cfg.bridgeMaxOpenConns)
+	bridgeDB.SetMaxIdleConns(min(2, cfg.bridgeMaxOpenConns))
+	setSidePool(app, "bridge", bridgeDB)
 
 	bridge := &RealtimeBridge{
 		channelID: genChannelID(),
@@ -538,4 +675,15 @@ func routeDBConnect(connectionString string, cfg pgConfig) core.DBConnectFunc {
 		}
 		return dataConnect(cfg.dataDBName)
 	}
+}
+
+// sidePoolsStoreKey is the app.Store() key of the overlay's side pools
+// (name -> *sql.DB), kept so their limits can be inspected.
+const sidePoolsStoreKey = "pgpb_side_pools"
+
+func setSidePool(app *pocketbase.PocketBase, name string, db *sql.DB) {
+	pools, _ := app.Store().GetOrSet(sidePoolsStoreKey, func() any {
+		return &sync.Map{}
+	}).(*sync.Map)
+	pools.Store(name, db)
 }
