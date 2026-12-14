@@ -1,0 +1,12 @@
+--- upstream/core/settings_query.go
++++ pocketbase/core/settings_query.go
+@@ -44,6 +44,9 @@
+ 	event := new(SettingsReloadEvent)
+ 	event.App = app
+ 
++	// one reload at a time (see settings_reload_lock_{sqlite,postgres}.go)
++	defer lockSettingsReload(app)()
++
+ 	return app.OnSettingsReload().Trigger(event, func(e *SettingsReloadEvent) error {
+ 		return e.App.Settings().loadParam(e.App, param)
+ 	})
