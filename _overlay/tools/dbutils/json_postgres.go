@@ -12,10 +12,15 @@ import (
 // JSONEach returns a PostgreSQL jsonb_array_elements_text expression with
 // normalizations for non-json columns.
 //
-// The validity check and the cast are separate CASE branches: PostgreSQL
-// evaluates CASE branches in order but does not define the evaluation order
-// of the operands of AND, so "valid AND jsonb_typeof(x::jsonb)" may cast an
-// invalid value and fail.
+// The validity check and the cast are separate CASE branches, which reads
+// as the intent and does not lean on the order of AND operands. For the
+// column identifiers PocketBase passes here, the earlier
+// "valid AND jsonb_typeof(x::jsonb)" form inside a CASE condition worked as
+// well: the planner reorders top-level WHERE quals by cost, not the operands
+// of a CASE condition. Neither form protects a constant or a bound parameter:
+// the planner may fold "x::jsonb" before any branch is chosen and fail on
+// invalid JSON. If constants ever reach this expression, wrap the cast in a
+// STABLE helper that returns NULL on invalid input instead.
 func JSONEach(column string) string {
 	return fmt.Sprintf(
 		`jsonb_array_elements_text(CASE WHEN NOT ([[%s]] IS JSON OR json_valid([[%s]]::text)) THEN jsonb_build_array([[%s]]) WHEN jsonb_typeof([[%s]]::jsonb) = 'array' THEN [[%s]]::jsonb ELSE jsonb_build_array([[%s]]) END)`,

@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// PostgreSQL does not define the evaluation order of the operands of AND,
-// so a validity check ANDed with a cast may run the cast on invalid JSON.
+// Keeps the validity check in its own CASE branch (see JSONEach for what
+// that does and does not protect against).
 var andThenJSONCast = regexp.MustCompile(`(?i)\bAND\s+jsonb?_typeof\(`)
 
 func TestPostgresJSONExpressionsDoNotRelyOnAndOrder(t *testing.T) {
