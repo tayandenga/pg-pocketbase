@@ -1,7 +1,11 @@
 package pgpb
 
 import (
+	"context"
+	"time"
+
 	"database/sql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"net/url"
 	"testing"
 
@@ -50,4 +54,10 @@ func adminDB(t *testing.T, pgURL string) *sql.DB {
 	}
 	t.Cleanup(func() { db.Close() })
 	return db
+}
+
+type pgconnNotification = pgconn.Notification
+
+func contextWithTimeout(d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), d)
 }

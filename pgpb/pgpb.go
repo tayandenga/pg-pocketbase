@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase"
@@ -67,6 +68,18 @@ type pgConfig struct {
 
 	// pools holds the pool sizes passed with WithPoolSizes (zero = not set).
 	pools PoolSizes
+
+	// bridge LISTEN timing (zero = defaults); tests shorten or lengthen them
+	listenReconnectDelay time.Duration
+	listenPingInterval   time.Duration
+}
+
+// withListenTiming sets the bridge's reconnect delay and ping interval.
+func withListenTiming(reconnectDelay, pingInterval time.Duration) Option {
+	return func(c *pgConfig) {
+		c.listenReconnectDelay = reconnectDelay
+		c.listenPingInterval = pingInterval
+	}
 }
 
 func defaultPgConfig() pgConfig {
@@ -381,13 +394,43 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 	bridgeDB.SetMaxIdleConns(min(2, cfg.bridgeMaxOpenConns))
 	setSidePool(app, "bridge", bridgeDB)
 
+	ctx, cancel := context.WithCancel(context.Background())
+
 	bridge := &RealtimeBridge{
-		channelID: genChannelID(),
-		db:        bridgeDB,
-		connURL:   dataConnURL,
+		channelID:      genChannelID(),
+		db:             bridgeDB,
+		connURL:        dataConnURL,
+		reconnectDelay: cfg.listenReconnectDelay,
+		pingInterval:   cfg.listenPingInterval,
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	// A lost LISTEN connection loses the notifications sent while it was
+	// down. Once it listens again, reload everything those notifications
+	// would have refreshed before trusting the caches again.
+	bridge.onRelisten = func(channel string) {
+		switch channel {
+		case sharedBridgeChannel, cacheInvalidateChannel:
+		default:
+			return // direct channel: lost messages cannot be recovered
+		}
+		if err := app.ReloadCachedCollections(); err != nil {
+			slog.Warn("pgpb bridge: collection reload after reconnect failed",
+				slog.String("error", err.Error()),
+			)
+		}
+		if err := app.ReloadSettings(); err != nil {
+			slog.Warn("pgpb bridge: settings reload after reconnect failed",
+				slog.String("error", err.Error()),
+			)
+		}
+		if channel == sharedBridgeChannel && bridge.broker != nil {
+			if err := bridge.resyncRemoteClients(ctx, bridge.broker); err != nil {
+				slog.Warn("pgpb bridge: remote client resync after reconnect failed",
+					slog.String("error", err.Error()),
+				)
+			}
+		}
+	}
 
 	// On serve: create tables, start background loops
 	app.OnServe().Bind(&hook.Handler[*core.ServeEvent]{

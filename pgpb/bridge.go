@@ -65,7 +65,31 @@ type RealtimeBridge struct {
 	db        *sql.DB
 	connURL   string // for dedicated pgx connections (LISTEN loops)
 	broker    *subscriptions.Broker
+
+	// onRelisten runs every time a LISTEN connection is re-established after
+	// it was lost (not on the first connect). Notifications sent while the
+	// connection was down are gone, so state they would have refreshed must
+	// be reloaded here.
+	onRelisten func(channel string)
+
+	// listen timing; zero = defaults (see listenReconnectDelay, listenPingInterval)
+	reconnectDelay time.Duration
+	pingInterval   time.Duration
 }
+
+const (
+	// listenReconnectDelay is the pause before a lost LISTEN connection is
+	// opened again.
+	listenReconnectDelay = time.Second
+
+	// listenPingInterval is how long a LISTEN connection may stay silent
+	// before it is pinged. A half-open TCP connection otherwise looks like a
+	// quiet channel for as long as the operating system's keepalive allows.
+	listenPingInterval = 30 * time.Second
+
+	// listenPingTimeout bounds the ping; no answer means a dead connection.
+	listenPingTimeout = 5 * time.Second
+)
 
 // ChannelID returns this instance's unique channel identifier.
 func (b *RealtimeBridge) ChannelID() string {
@@ -265,6 +289,8 @@ func (b *RealtimeBridge) listenDirectChannel(ctx context.Context, onReady func()
 
 // listenLoop opens a dedicated pgx connection, LISTENs on the channel,
 // and dispatches notifications. Reconnects with backoff on error.
+// onReady runs once, after the first LISTEN; b.onRelisten runs after every
+// later one.
 func (b *RealtimeBridge) listenLoop(ctx context.Context, channel string, onReady func(), handler func(*pgconn.Notification)) {
 	readyCalled := false
 
@@ -273,6 +299,13 @@ func (b *RealtimeBridge) listenLoop(ctx context.Context, channel string, onReady
 			if !readyCalled {
 				readyCalled = true
 				onReady()
+				return
+			}
+			slog.Info("pgpb bridge: listen connection re-established",
+				slog.String("channel", channel),
+			)
+			if b.onRelisten != nil {
+				b.onRelisten(channel)
 			}
 		}, handler)
 
@@ -285,21 +318,27 @@ func (b *RealtimeBridge) listenLoop(ctx context.Context, channel string, onReady
 			slog.String("error", err.Error()),
 		)
 
+		delay := b.reconnectDelay
+		if delay <= 0 {
+			delay = listenReconnectDelay
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Second):
+		case <-time.After(delay):
 		}
 	}
 }
 
 // listenOnce opens one connection, LISTENs, and blocks dispatching notifications.
+// A connection that stays silent for the ping interval is pinged; a failed
+// ping ends the call so the loop reconnects.
 func (b *RealtimeBridge) listenOnce(ctx context.Context, channel string, onReady func(), handler func(*pgconn.Notification)) error {
 	conn, err := pgx.Connect(ctx, b.connURL)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
-	defer conn.Close(ctx)
+	defer conn.Close(context.Background())
 
 	_, err = conn.Exec(ctx, "LISTEN "+channel)
 	if err != nil {
@@ -308,10 +347,30 @@ func (b *RealtimeBridge) listenOnce(ctx context.Context, channel string, onReady
 
 	onReady()
 
+	interval := b.pingInterval
+	if interval <= 0 {
+		interval = listenPingInterval
+	}
+
 	for {
-		notification, err := conn.WaitForNotification(ctx)
+		waitCtx, cancel := context.WithTimeout(ctx, interval)
+		notification, err := conn.WaitForNotification(waitCtx)
+		cancel()
 		if err != nil {
-			return fmt.Errorf("WaitForNotification: %w", err)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if waitCtx.Err() == nil {
+				return fmt.Errorf("WaitForNotification: %w", err)
+			}
+			// silent for a whole interval: make sure the connection is alive
+			pingCtx, cancelPing := context.WithTimeout(ctx, listenPingTimeout)
+			err = conn.Ping(pingCtx)
+			cancelPing()
+			if err != nil {
+				return fmt.Errorf("ping: %w", err)
+			}
+			continue
 		}
 		handler(notification)
 	}
@@ -380,6 +439,62 @@ func (b *RealtimeBridge) listenCacheInvalidation(ctx context.Context, onReady fu
 	b.listenLoop(ctx, cacheInvalidateChannel, onReady, func(n *pgconn.Notification) {
 		handler(n.Payload)
 	})
+}
+
+// resyncRemoteClients rebuilds this instance's view of the clients
+// connected to other instances from _realtime_clients. Used after the shared
+// LISTEN connection was lost: subscription upserts, deletes and
+// channel-offline messages sent in the gap never arrived.
+func (b *RealtimeBridge) resyncRemoteClients(ctx context.Context, broker *subscriptions.Broker) error {
+	rows, err := b.db.QueryContext(ctx, `
+		SELECT "client_id", "channel_id", array_to_json("subscriptions")::text,
+			"auth_collection_ref", "auth_record_ref", "updated_by_channel"
+		FROM "_realtime_clients"
+		WHERE "channel_id" <> $1
+	`, b.channelID)
+	if err != nil {
+		return fmt.Errorf("pgpb bridge: resync remote clients: %w", err)
+	}
+	defer rows.Close()
+
+	stored := map[string]clientRecord{}
+	for rows.Next() {
+		var rec clientRecord
+		var subs string
+		if err := rows.Scan(&rec.ClientID, &rec.ChannelID, &subs, &rec.AuthCollectionRef, &rec.AuthRecordRef, &rec.UpdatedByChannel); err != nil {
+			return fmt.Errorf("pgpb bridge: resync remote clients: %w", err)
+		}
+		if err := json.Unmarshal([]byte(subs), &rec.Subscriptions); err != nil {
+			return fmt.Errorf("pgpb bridge: resync remote clients: %w", err)
+		}
+		stored[rec.ClientID] = rec
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("pgpb bridge: resync remote clients: %w", err)
+	}
+
+	for id, client := range broker.Clients() {
+		bc, ok := client.(*BridgedClient)
+		if !ok || !bc.IsRemote() {
+			continue
+		}
+		if _, ok := stored[id]; !ok {
+			broker.Unregister(id)
+		}
+	}
+
+	for id, rec := range stored {
+		existing, err := broker.ClientById(id)
+		if err == nil {
+			if bc, ok := existing.(*BridgedClient); ok && bc.IsRemote() {
+				bc.ReceiveChanges(rec)
+			}
+			continue
+		}
+		broker.Register(NewRemoteBridgedClient(rec, b))
+	}
+
+	return nil
 }
 
 func mustJSON(v any) json.RawMessage {
