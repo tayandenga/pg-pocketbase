@@ -18,7 +18,17 @@
  			)
  		}
  	}
-@@ -379,13 +379,13 @@
+@@ -208,7 +208,8 @@
+ }
+ 
+ func (r *RecordFieldResolver) updateQueryWithDeduplicateConstraint(query *dbx.SelectQuery) {
+-	query.Distinct(true)
++	// see record_field_resolver_dedup_{sqlite,postgres}.go
++	deduplicateJoinedQuery(r, query)
+ 
+ 	// @todo Research better options for generic rows deduplication.
+ 	//
+@@ -379,13 +380,13 @@
  	// @todo consider deprecating with the introduction of filter functions
  	if modifier == lowerModifier {
  		return &search.ResolverResult{
