@@ -1,4 +1,4 @@
-module github.com/statewright/pg-pocketbase
+module github.com/tayandenga/pg-pocketbase
 
 go 1.27
 

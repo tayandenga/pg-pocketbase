@@ -12,7 +12,7 @@ import (
 	"github.com/pocketbase/pocketbase/plugins/migratecmd"
 	"github.com/pocketbase/pocketbase/tools/hook"
 	"github.com/pocketbase/pocketbase/tools/osutils"
-	"github.com/statewright/pg-pocketbase/pgpb"
+	"github.com/tayandenga/pg-pocketbase/pgpb"
 )
 
 func main() {
