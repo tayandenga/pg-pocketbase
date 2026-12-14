@@ -11,7 +11,7 @@ func lockMigrations(txApp App) error {
 }
 
 // createMigrationsTable runs the CREATE TABLE IF NOT EXISTS of the migrations table.
-func createMigrationsTable(app App, rawQuery string) error {
+func createMigrationsTable(app App, tableName string, rawQuery string) error {
 	_, err := app.DB().NewQuery(rawQuery).Execute()
 	return err
 }

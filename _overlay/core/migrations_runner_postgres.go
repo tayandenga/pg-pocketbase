@@ -2,7 +2,11 @@
 
 package core
 
-import "github.com/pocketbase/dbx"
+import (
+	"strings"
+
+	"github.com/pocketbase/dbx"
+)
 
 // migrationsAppliedColumnType is BIGINT for PostgreSQL (UnixMicro overflows int4).
 const migrationsAppliedColumnType = "BIGINT"
@@ -20,15 +24,34 @@ func lockMigrations(txApp App) error {
 	return err
 }
 
-// createMigrationsTable runs the CREATE TABLE IF NOT EXISTS of the migrations
-// table under the migrations lock: concurrent CREATE TABLE IF NOT EXISTS of
-// the same table fails on PostgreSQL with a unique violation on pg_type.
-func createMigrationsTable(app App, rawQuery string) error {
+// createMigrationsTable creates the migrations table when it is missing. An
+// existing table is left alone without any DDL, so an ordinary start takes no
+// lock beyond the catalog lookup. Creation runs under the migrations lock:
+// concurrent CREATE TABLE IF NOT EXISTS of the same table fails on
+// PostgreSQL with a unique violation on pg_type.
+func createMigrationsTable(app App, tableName string, rawQuery string) error {
+	exists, err := migrationsTableExists(app, tableName)
+	if err != nil || exists {
+		return err
+	}
+
 	return app.RunInTransaction(func(txApp App) error {
 		if err := lockMigrations(txApp); err != nil {
 			return err
 		}
-		_, err := txApp.DB().NewQuery(rawQuery).Execute()
+		exists, err := migrationsTableExists(txApp, tableName)
+		if err != nil || exists {
+			return err
+		}
+		_, err = txApp.DB().NewQuery(rawQuery).Execute()
 		return err
 	})
+}
+
+func migrationsTableExists(app App, tableName string) (bool, error) {
+	var exists bool
+	err := app.DB().NewQuery("SELECT to_regclass({:name}) IS NOT NULL").
+		Bind(dbx.Params{"name": `"` + strings.ReplaceAll(tableName, `"`, `""`) + `"`}).
+		Row(&exists)
+	return exists, err
 }

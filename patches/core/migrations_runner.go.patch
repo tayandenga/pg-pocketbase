@@ -22,7 +22,7 @@
  	)
  
 -	_, err := r.app.DB().NewQuery(rawQuery).Execute()
-+	err := createMigrationsTable(r.app, rawQuery)
++	err := createMigrationsTable(r.app, r.tableName, rawQuery)
  
  	if err == nil {
  		r.inited = true
