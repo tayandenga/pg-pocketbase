@@ -12,7 +12,7 @@ import (
 )
 
 // getTestPostgresURL returns a PostgreSQL connection string for testing.
-// Defaults to localhost if PG_TEST_URL is not set.
+// It has no default: without PG_TEST_URL the test stops.
 func getTestPostgresURL(t *testing.T) string {
 	t.Helper()
 	u := os.Getenv("PG_TEST_URL")

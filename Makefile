@@ -29,11 +29,12 @@ setup:
 	cd pocketbase && GOWORK=off go mod tidy
 	@echo "Setup complete. PocketBase $(UPSTREAM_VERSION) with PostgreSQL _overlay."
 
+# PG_TEST_URL must name a disposable server: the tests create and drop
+# databases on it. There is deliberately no default address.
 test-pg:
-	PG_TEST_URL="$${PG_TEST_URL:-postgres://pgpb:pgpb@localhost:5432?sslmode=disable}" \
-		GOWORK=off go test -tags postgres -count=1 -race ./pgpb/
-	cd pocketbase && PG_TEST_URL="$${PG_TEST_URL:-postgres://pgpb:pgpb@localhost:5432?sslmode=disable}" \
-		GOWORK=off go test -tags postgres -count=1 -race -run Postgres ./migrations/ ./core/ ./tools/dbutils/
+	@test -n "$$PG_TEST_URL" || { echo "PG_TEST_URL is not set: point it at a disposable PostgreSQL server"; exit 1; }
+	GOWORK=off go test -tags postgres -count=1 -race ./pgpb/
+	cd pocketbase && GOWORK=off go test -tags postgres -count=1 -race -run Postgres ./migrations/ ./core/ ./tools/dbutils/
 
 # pocketbase/ is its own module, so its suite runs from inside it
 test-sqlite:

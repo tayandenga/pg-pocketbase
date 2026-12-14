@@ -18,7 +18,7 @@ import (
 func main() {
 	pgURL := os.Getenv("POSTGRES_URL")
 	if pgURL == "" {
-		pgURL = "postgres://pgpb:pgpb@localhost:5432?sslmode=disable"
+		log.Fatal("POSTGRES_URL is required")
 	}
 
 	app := pgpb.NewWithPostgres(pgURL)

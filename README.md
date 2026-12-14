@@ -288,8 +288,9 @@ Most upstream changes won't touch translation-surface files. The build-tag archi
 # Start PostgreSQL
 docker compose up -d
 
-# Run PostgreSQL tests (PG_TEST_URL must point at a disposable server;
-# the tests create and drop their own databases on it)
+# Run PostgreSQL tests. PG_TEST_URL is required and has no default: it must
+# point at a disposable server (the tests create and drop their own databases
+# on it). With the compose service above:
 PG_TEST_URL="postgres://pgpb:pgpb@localhost:5432?sslmode=disable" make test-pg
 
 # Run SQLite tests (verify no regressions)
