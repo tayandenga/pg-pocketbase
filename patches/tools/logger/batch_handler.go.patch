@@ -1,0 +1,15 @@
+--- upstream/tools/logger/batch_handler.go
++++ pocketbase/tools/logger/batch_handler.go
+@@ -98,7 +98,11 @@
+ //
+ // The handler ignores records whose level is lower.
+ func (h *BatchHandler) Enabled(ctx context.Context, level slog.Level) bool {
+-	return level >= h.options.Level.Level()
++	h.mux.Lock()
++	min := h.options.Level.Level()
++	h.mux.Unlock()
++
++	return level >= min
+ }
+ 
+ // WithGroup returns a new BatchHandler that starts a group.

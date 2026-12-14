@@ -12,6 +12,7 @@ test-pg:
 	@test -n "$$PG_TEST_URL" || { echo "PG_TEST_URL is not set: point it at a disposable PostgreSQL server"; exit 1; }
 	GOWORK=off go test -tags postgres -count=1 -race ./pgpb/
 	cd pocketbase && GOWORK=off go test -tags postgres -count=1 -race -run Postgres ./migrations/ ./core/ ./tools/dbutils/
+	cd pocketbase && GOWORK=off go test -count=1 -race ./tools/logger/
 
 # pocketbase/ is its own module, so its suite runs from inside it
 test-sqlite:
