@@ -264,6 +264,7 @@ pg-pocketbase/
       oauth2_apple_name_{sqlite,postgres}.go
     migrations/
       1640988000_init_{sqlite,postgres}.go
+      1640988001_params_value_text_postgres.go
       1640988000_aux_init_{sqlite,postgres}.go
 ```
 
@@ -297,6 +298,7 @@ Behaviour that differs from SQLite PocketBase:
 - **Case-insensitive matching follows the database locale.** `~` and `!~` use `ILIKE`. Under a `C` (or `POSIX`) ctype only ASCII letters are folded, which is also what SQLite's `LIKE` does; under an ICU or UTF-8 locale letters like `Ł`/`ł` match too. The `nocase` collation needs a server built with ICU.
 - **Sorting by a field of a multiple relation** (`sort=tags.name`) uses one value per record: the lowest for an ascending sort and the highest for a descending one. SQLite uses the value of the first related id stored in the field, so the order differs when a record's ids are not stored in the order of that value. Rows without a related record come first ascending and last descending, as in SQLite.
 - **`@rowid` has no PostgreSQL equivalent.** Sorting by `@rowid` (the dashboard's default `-@rowid`) is mapped to `created, id` when the collection has a `created` column and to `id` otherwise. Insertion order is therefore approximated by the creation time; a user-defined field named `created` is used too.
+- **`_params.value` is `TEXT`**, not `JSON`, because with the encryption variable (`app.EncryptionEnv()`) set PocketBase stores the settings encrypted (base64, not JSON). Settings encryption works. Databases created by `v0.40.6-pg.1` or earlier, where the column is `JSON`, are converted in place once, at the first start of this version: a system migration (`1640988001_params_value_text_postgres.go`) under the migrations lock, keeping the stored text as it was. It needs an exclusive lock on `_params` and waits for it at most 10 s; behind a longer transaction the start fails with `55P03` and the next start converts the column.
 - **Exactly-once cron** needs a claim table; see [Cron Jobs](#cron-jobs).
 - **An `OnSettingsReload` hook must not save the settings.** On PostgreSQL settings reloads are serialized per app (the bridge reloads from its own goroutines), and saving the settings reloads them again, so such a hook waits on itself forever. Save the settings outside the hook. The same lock covers reloads through a transaction's app, so do not call `ReloadSettings` on a transaction's app while that transaction holds a lock another reload needs (a DDL or `LOCK TABLE` on `_params`, or written `_logs` rows): the other reload holds the lock and waits for the transaction. PocketBase itself reloads after the commit.
 - **PocketBase's own test suites** (`apis`, `core`, `forms`, `mails`) are written for SQLite and do not run with the `postgres` tag. A service built on this overlay needs its own PostgreSQL integration tests for the paths it uses.
