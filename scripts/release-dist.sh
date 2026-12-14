@@ -8,12 +8,17 @@
 #   <overlay-base>-pg.<N>             the overlay   (module github.com/statewright/pg-pocketbase)
 #   pocketbase/<upstream>-pg.<N>      the tree      (module github.com/pocketbase/pocketbase)
 #
+# With the default overlay base both tags carry the upstream version, e.g.
+# "scripts/release-dist.sh 1" on PocketBase v0.40.6 makes v0.40.6-pg.1 and
+# pocketbase/v0.40.6-pg.1.
+#
 # An application then adds two replace lines (printed at the end) pointing at
 # the repository that hosts the tags.
 #
 # Usage: scripts/release-dist.sh <N> [overlay-base]
 #   N             release number, e.g. 1
-#   overlay-base  overlay version the release number is appended to (default v0.2.0)
+#   overlay-base  version the release number is appended to
+#                 (default: the contents of UPSTREAM_VERSION)
 #
 # Environment:
 #   RELEASE_REPO  module path of the hosting repository
@@ -26,18 +31,19 @@ if [ $# -lt 1 ] || ! [[ "$1" =~ ^[0-9]+$ ]]; then
 fi
 
 n=$1
-overlay_base=${2:-v0.2.0}
 release_repo=${RELEASE_REPO:-github.com/tayandenga/pg-pocketbase}
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
+
+upstream=$(cat UPSTREAM_VERSION)
+overlay_base=${2:-$upstream}
 
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 	echo "the working tree has uncommitted changes; commit or stash them first" >&2
 	exit 1
 fi
 
-upstream=$(cat UPSTREAM_VERSION)
 overlay_tag="$overlay_base-pg.$n"
 pb_version="$upstream-pg.$n"
 pb_tag="pocketbase/$pb_version"
