@@ -10,7 +10,7 @@ PocketBase uses SQLite. That's fine until you need concurrent writes from multip
 
 - **Concurrent writes** via PostgreSQL MVCC (not serialized through a single connection)
 - **Multi-instance** realtime sync via LISTEN/NOTIFY
-- **Cron dedup** via `pg_try_advisory_lock`
+- **Job locking** via `pg_try_advisory_lock` (`WithAdvisoryLock`): at most one instance runs a wrapped job at a time
 - **Minimal upstream diff** -- build-tag pairs isolate all PG-specific code
 
 ## Quick Start
@@ -58,15 +58,33 @@ This starts LISTEN/NOTIFY channels that synchronize:
 - SSE client subscriptions across instances
 - Collection schema cache invalidation (including bulk imports)
 - Settings changes
-- Cron job deduplication (only one instance runs each job)
+
+A notification sent while a LISTEN connection is down is lost, so every time
+a LISTEN connection comes back the instance reloads its collections and
+settings and resynchronizes the remote SSE clients. A connection that stays
+silent is pinged, so a dead one is noticed even when nothing is published.
+
+The bridge does not deduplicate cron jobs. See [Cron Jobs](#cron-jobs).
 
 ### Cache Invalidation
 
-PostgreSQL triggers on `_collections` and `_settings` tables fire NOTIFY on any change, providing database-level cache invalidation that catches all write paths -- API requests, migrations, direct SQL. This is a safety net on top of the application-level hook broadcasts.
+PostgreSQL triggers on `_collections` and `_params` (the table where PocketBase keeps its settings) fire NOTIFY on any change, providing database-level cache invalidation that catches all write paths -- API requests, migrations, direct SQL. This is a safety net on top of the application-level hook broadcasts.
+
+The triggers are created only when they are missing. If they cannot be created, the start fails instead of running without them.
+
+### Cron Jobs
+
+PocketBase's own cron jobs (log, MFA and OTP cleanup, database maintenance, automatic backups) run on every instance. The cleanups delete expired rows, so running them twice does no harm. Automatic backups take the backup lock below: an instance that finds a backup already running fails its attempt, but an instance that starts after the first backup finished makes a second archive.
+
+For your own jobs, `WithAdvisoryLock(db, jobID, fn)` wraps a function so that at most one instance runs it at a time: the instance that gets `pg_try_advisory_lock` runs it, the others skip that tick. This is mutual exclusion, not exactly-once execution. An instance whose clock is a little behind can start the same tick after the first instance has finished and released the lock. A job that must run exactly once per period needs its own claim table (for example a row keyed by job and period, inserted with `ON CONFLICT DO NOTHING`).
+
+`WithAdvisoryLockContext` gives the job a context that is cancelled when the connection holding the lock dies. The server releases the lock at that moment and another instance may start the job, so a long job should stop when the context is done. Getting a connection and trying the lock gives up after 10 seconds. The lock connection comes from the `*sql.DB` you pass in.
 
 ### Backup Coordination
 
-Backup and restore operations are protected by PostgreSQL advisory locks across replicas. Only one replica can run a backup at a time, preventing concurrent backup corruption.
+Backup and restore operations are protected by PostgreSQL advisory locks across replicas. Only one replica can run a backup at a time, preventing concurrent backup corruption. If the connection holding the lock dies, the backup's context is cancelled.
+
+The backups themselves are a limit: see [Known Limits](#known-limits).
 
 ### Apple OAuth Name Handoff
 
@@ -130,11 +148,37 @@ app := pgpb.NewWithPostgres(connString,
     pgpb.WithDataDBName("my_app_data"),     // default: "pb_data"
     pgpb.WithAuxDBName("my_app_logs"),      // default: "pb_auxiliary"
     pgpb.WithBridge(),                       // enable multi-instance sync
+    pgpb.WithPoolSizes(pgpb.PoolSizes{       // zero fields keep their default
+        DataMaxOpen: 30,
+        AuxMaxOpen:  10,
+    }),
     pgpb.WithPocketBaseConfig(pocketbase.Config{
         DefaultDataDir: "/path/to/pb_data",
     }),
 )
 ```
+
+### Connection Budget
+
+Every pool size can be set with `WithPoolSizes`. A field left at zero falls back to `DataMaxOpenConns`/`DataMaxIdleConns`/`AuxMaxOpenConns`/`AuxMaxIdleConns` of the `pocketbase.Config`, and then to the default:
+
+| Pool | Field | Default |
+|------|-------|---------|
+| PocketBase data | `DataMaxOpen` / `DataMaxIdle` | 70 / 15 |
+| PocketBase auxiliary (logs) | `AuxMaxOpen` / `AuxMaxIdle` | 20 / 3 |
+| Bridge statements (only with `WithBridge`) | `Bridge` | 5 |
+| Backup/restore lock | `BackupLock` | 2 |
+| Temporary key-value store | `TempKV` | 3 |
+| Admin elevation | `AdminElevation` | 3 |
+
+The most connections one instance can open at the same time is:
+
+```
+data + aux + backupLock + tempKV + adminElevation + 1 (during start)
+  + bridge + 3 LISTEN connections        (only with WithBridge)
+```
+
+With the defaults that is 99 without the bridge and 107 with it. `pgpb.MaxConnections(opts...)` returns the number for a given set of options. Pools open connections lazily, so a pool that is never used opens none, but plan for the ceiling: multiply by the number of replicas, add one-off processes (such as `migrate`) and your application's own pools, and keep the sum below the server's `max_connections` minus `superuser_reserved_connections`.
 
 ## Environment Variables
 
@@ -160,9 +204,10 @@ pg-pocketbase/
     pgpb.go                      # NewWithPostgres() entry point
     connect.go                   # connection routing, auto-create DB
     bootstrap.go                 # PG function shims (uuid_v7, hex, strftime, etc.)
+    schema_ensure.go             # check-then-create schema objects without DDL on start
     bridge.go                    # LISTEN/NOTIFY realtime bridge
     bridged_client.go            # cross-instance SSE client proxy
-    cron.go                      # pg_try_advisory_lock cron dedup
+    cron.go                      # WithAdvisoryLock job locking
     s3config.go                  # S3 auto-configuration from env vars
     admin_elevation.go           # admin dashboard auto-elevation
     backup_lock.go               # cross-replica backup advisory lock
@@ -194,7 +239,7 @@ pg-pocketbase/
 
 ## PostgreSQL Function Shims
 
-These are auto-created in each database before migrations run:
+These are created in each database before migrations run. Each one is checked first and created or replaced only when it is missing or its definition has changed (a `pgpb:<hash>` comment marks the installed version), so starting against an unchanged database runs no DDL and takes no exclusive lock. Indexes and views that depend on a shim survive restarts. If a definition must be replaced and PostgreSQL refuses (for example a changed return type) while other objects depend on it, the start fails and names those objects.
 
 | Function | Purpose |
 |----------|---------|
@@ -206,6 +251,18 @@ These are auto-created in each database before migrations run:
 | `json_query_or_null(jsonb, text)` | Safe JSON path extraction |
 | `strftime(format, time_value)` | SQLite `strftime()` compatibility |
 | `nocase` collation | Case-insensitive text comparison |
+
+## Known Limits
+
+Behaviour that differs from SQLite PocketBase:
+
+- **Raw `?=` on multi-value fields.** A filter that compares a multi-select (or a view's json column) with `?=` against a plain value can fail with `invalid input syntax for type json`. Single-value comparisons and relation traversal work.
+- **`geoDistance`** is not implemented.
+- **Backups contain files only.** The PocketBase backup archive holds the storage directory, not the database, and restoring it does not work. Back up the database with `pg_dump` or the provider's snapshots.
+- **Case-insensitive matching follows the database locale.** `~` and `!~` use `ILIKE`. Under a `C` (or `POSIX`) ctype only ASCII letters are folded, which is also what SQLite's `LIKE` does; under an ICU or UTF-8 locale letters like `Ł`/`ł` match too. The `nocase` collation needs a server built with ICU.
+- **`@rowid` has no PostgreSQL equivalent.** Sorting by `@rowid` (the dashboard's default `-@rowid`) is mapped to `created, id` when the collection has a `created` column and to `id` otherwise. Insertion order is therefore approximated by the creation time; a user-defined field named `created` is used too.
+- **Exactly-once cron** needs a claim table; see [Cron Jobs](#cron-jobs).
+- **PocketBase's own test suites** (`apis`, `core`, `forms`, `mails`) are written for SQLite and do not run with the `postgres` tag. A service built on this overlay needs its own PostgreSQL integration tests for the paths it uses.
 
 ## Upstream Sync
 
@@ -231,7 +288,8 @@ Most upstream changes won't touch translation-surface files. The build-tag archi
 # Start PostgreSQL
 docker compose up -d
 
-# Run PostgreSQL tests
+# Run PostgreSQL tests (PG_TEST_URL must point at a disposable server;
+# the tests create and drop their own databases on it)
 PG_TEST_URL="postgres://pgpb:pgpb@localhost:5432?sslmode=disable" make test-pg
 
 # Run SQLite tests (verify no regressions)
