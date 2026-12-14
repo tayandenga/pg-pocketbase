@@ -15,10 +15,11 @@ import (
 // Defaults to localhost if PG_TEST_URL is not set.
 func getTestPostgresURL(t *testing.T) string {
 	t.Helper()
-	if u := os.Getenv("PG_TEST_URL"); u != "" {
-		return u
+	u := os.Getenv("PG_TEST_URL")
+	if u == "" {
+		t.Fatal("PG_TEST_URL must name a dedicated disposable PostgreSQL server")
 	}
-	return "postgres://localhost:5432?sslmode=disable"
+	return u
 }
 
 func TestPostgresDBConnect_ValidURL(t *testing.T) {
