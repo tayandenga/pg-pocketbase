@@ -30,7 +30,10 @@ func TestPostgresDBConnect_ValidURL(t *testing.T) {
 		t.Fatal("PostgresDBConnect returned nil")
 	}
 
-	db, err := connectFunc("pgpb_test_valid_url")
+	dbName := "pgpb_test_valid_url_" + randomSuffix()
+	defer dropTestDB(t, pgURL, dbName)
+
+	db, err := connectFunc(dbName)
 	if err != nil {
 		t.Fatalf("connectFunc failed: %v", err)
 	}
