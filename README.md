@@ -101,6 +101,10 @@ silent is pinged, so a dead one is noticed even when nothing is published.
 
 The bridge does not deduplicate cron jobs. See [Cron Jobs](#cron-jobs).
 
+### Migrations
+
+Instances that start at the same time run their migrations one after another. A migrations run holds two transaction-level advisory locks: one in the auxiliary database, taken first and held until the auxiliary transaction commits (it encloses the data transaction and commits after it), and one in the data database. A second instance waits for the first one's whole run, then sees its migrations recorded and its tables created. The two locks use different keys, so the data and auxiliary pools may point at the same database. Neither wait has a time limit.
+
 ### Cache Invalidation
 
 PostgreSQL triggers on `_collections` and `_params` (the table where PocketBase keeps its settings) fire NOTIFY on any change, providing database-level cache invalidation that catches all write paths -- API requests, migrations, direct SQL. This is a safety net on top of the application-level hook broadcasts.
