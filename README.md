@@ -103,7 +103,17 @@ The bridge does not deduplicate cron jobs. See [Cron Jobs](#cron-jobs).
 
 ### Migrations
 
-Instances that start at the same time run their migrations one after another. A migrations run holds two transaction-level advisory locks: one in the auxiliary database, taken first and held until the auxiliary transaction commits (it encloses the data transaction and commits after it), and one in the data database. A second instance waits for the first one's whole run, then sees its migrations recorded and its tables created. The two locks use different keys, so the data and auxiliary pools may point at the same database. Neither wait has a time limit.
+When the runner owns both transactions, `Up()` and `Down()` take the auxiliary advisory lock first and the data lock second. The data transaction commits first. The auxiliary lock lasts until the auxiliary commit, so the next instance sees both the migration history and the tables it describes. The keys differ so both pools can point at one database.
+
+A run takes the auxiliary lock only when it opens its own data transaction. This includes runs inside a caller's auxiliary transaction. Inside a caller's data transaction, the runner takes only the data lock, which lasts until the caller commits or rolls back. This lets the caller run system and app migrations in sequence without waiting for an instance that needs its data lock.
+
+For concurrent migrations on an empty auxiliary database, use a release with the auxiliary lock on all instances and let the runners open their own transactions. Otherwise a second runner can see `1640988000_aux_init.go` recorded before `_logs` is visible and fail with `23505` when it tries to create the table again.
+
+- An older release that takes only the data lock leaves this gap in **both orders**. Either the old or the new instance can fail if it runs second.
+- If the caller wraps a data transaction in an auxiliary transaction, the data lock is released first and there is no auxiliary lock to cover the gap.
+- A run inside a caller's data transaction can also enter another runner's gap. It skips the auxiliary lock even if that runner is still committing auxiliary changes.
+
+The locks assume `READ COMMITTED`. With a server default of `REPEATABLE READ`, a waiting instance can retain an earlier snapshot and reapply a migration. The runner sets no timeout of its own. A `lock_timeout` in the connection string bounds each lock wait and can cause the waiting instance to fail with `55P03`. Both behaviours predate the auxiliary lock.
 
 ### Cache Invalidation
 

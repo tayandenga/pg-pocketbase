@@ -31,19 +31,17 @@ func lockMigrations(txApp App) error {
 	return err
 }
 
-// lockAuxMigrations takes a transaction-level advisory lock as the first
-// statement of the migrations auxiliary transaction, which encloses the data
-// transaction and commits after it. The lock is therefore held for the whole
-// run: a second instance cannot start until the first one's auxiliary work
-// (for example the _logs table) is committed and visible to it. Without it
-// the second instance was let in between the two commits, saw
-// 1640988000_aux_init recorded but not _logs, and reapplied the migration
-// into a duplicate key on pg_type.
-//
-// Every run takes the auxiliary key first and the data key second, and
-// nothing takes them in the other order, so the two locks cannot deadlock.
-// Like the data lock, it waits without a time limit.
+// When the runner opens the data transaction, it commits before the
+// auxiliary transaction. Take the auxiliary key first so other runners
+// using that key wait until the auxiliary changes are visible.
 func lockAuxMigrations(txApp App) error {
+	// RunInTransaction reuses an existing data transaction. It may already
+	// hold the data key from an earlier run, so asking for the auxiliary
+	// key here could deadlock with a runner waiting for the data key.
+	if _, ok := txApp.NonconcurrentDB().(*dbx.Tx); ok {
+		return nil
+	}
+
 	_, err := txApp.AuxDB().NewQuery("SELECT pg_advisory_xact_lock({:id})").Bind(dbx.Params{"id": migrationsAuxLockID}).Execute()
 	return err
 }
