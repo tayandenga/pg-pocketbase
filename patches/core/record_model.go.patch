@@ -1,0 +1,38 @@
+--- upstream/core/record_model.go
++++ pocketbase/core/record_model.go
+@@ -41,10 +41,11 @@
+ type Record struct {
+ 	collection       *Collection
+ 	originalData     map[string]any
++	loadedJSONDigests map[string][32]byte
+ 	customVisibility *store.Store[string, bool]
+ 	data             *store.Store[string, any]
+ 	expand           *store.Store[string, any]
+ 
+ 	BaseModel
+ 
+ 	exportCustomData      bool
+@@ -512,6 +513,7 @@
+ 	}
+ 
+ 	record.BaseModel.PostScan()
++	record.snapshotLoadedJSON()
+ 
+ 	return record, nil
+ }
+@@ -592,6 +594,7 @@
+ 	}
+ 
+ 	m.originalData = m.FieldsData()
++	m.snapshotLoadedJSON()
+ 
+ 	return nil
+ }
+@@ -621,6 +624,7 @@
+ 	newRecord := NewRecord(m.collection)
+ 
+ 	newRecord.originalData = maps.Clone(m.originalData)
++	m.cloneLoadedJSON(newRecord)
+ 
+ 	if newRecord.originalData[FieldNameId] != nil {
+ 		newRecord.lastSavedPK = cast.ToString(newRecord.originalData[FieldNameId])

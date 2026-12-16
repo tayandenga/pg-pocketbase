@@ -14,9 +14,9 @@
  	maxSize := f.CalculateMaxBodySize()
  
 -	if int64(len(raw)) > maxSize {
-+	// PostgreSQL can expand JSON when rendering jsonb. Check the size of
-+	// new or assigned values, but not an untouched value from originalData.
-+	if int64(len(raw)) > maxSize && (jsonColumnType != "JSONB" || record.IsNew() || record.data.Has(f.Name)) {
++	// PostgreSQL can expand JSON when rendering jsonb. Exempt only bytes that
++	// still match the database-loaded snapshot for this record.
++	if int64(len(raw)) > maxSize && !record.matchesLoadedJSON(f.Name, raw) {
  		return validation.NewError(
  			"validation_json_size_limit",
  			"The maximum allowed JSON size is {{.maxSize}} bytes",

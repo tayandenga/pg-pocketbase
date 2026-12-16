@@ -267,7 +267,26 @@ func checkJSONFieldMaxSize(t *testing.T, app core.App) {
 	if err := app.Save(loaded); err != nil {
 		t.Fatalf("title-only update: %v", err)
 	}
-	checkOversize(loaded)
+	reloaded, err := app.FindRecordById(articles, r.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := reloaded.Get("payload").(types.JSONRaw)
+	copy(raw, `{"a":12}`)
+	err = app.Save(reloaded)
+	fields, _ := err.(validation.Errors)
+	sizeErr, ok := fields["payload"].(validation.Error)
+	if !ok || sizeErr.Code() != "validation_json_size_limit" {
+		t.Fatalf("expected JSON size limit on in-place edit, got %v", err)
+	}
+	after, err := app.FindRecordById(articles, r.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(after.GetRaw("payload").(types.JSONRaw)); got != `{"a": 1}` {
+		t.Fatalf("expected stored payload to stay unchanged, got %s", got)
+	}
+	checkOversize(after)
 }
 
 // Recreate the pg.5 schema and its migration history. Also exercise a
