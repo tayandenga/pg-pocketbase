@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +79,43 @@ func TestPostgresLogBatchNUL(t *testing.T) {
 	}'::jsonb FROM "_logs" WHERE data->>'seq' = '1'`).Row(&clean)
 	if err != nil || !clean {
 		t.Fatalf("sanitized message and data did not match: %v", err)
+	}
+}
+
+func TestPostgresLogBatchNULKeyCollisions(t *testing.T) {
+	for _, typ := range []string{"json", "jsonb"} {
+		t.Run(typ, func(t *testing.T) {
+			app := newLogTestApp(t)
+			if typ == "json" {
+				if _, err := app.AuxDB().NewQuery(`ALTER TABLE "_logs" ALTER data TYPE json`).Execute(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			app.Logger().Info("before")
+			// PocketBase serializes map keys in sorted order. The raw nested
+			// object puts the NUL-containing key last instead.
+			app.Logger().Info("collision", "k\x00ey", "first", "key", "last",
+				"nested", types.JSONRaw(`[{"key":"first","k\u0000ey":"last"}]`),
+				"number", int64(9007199254740993))
+			app.Logger().Info("after")
+			flushTestLogs(t, app)
+
+			var id, number string
+			err := app.AuxDB().NewQuery(`SELECT id, data->>'number' FROM "_logs" WHERE message = 'collision'`).Row(&id, &number)
+			if err != nil || number != "9007199254740993" {
+				t.Fatalf("stored number = %q: %v", number, err)
+			}
+			entry, err := app.FindLogById(id)
+			if err != nil {
+				t.Errorf("FindLogById: %v", err)
+			} else if entry.Data["key"] != "last" || !reflect.DeepEqual(entry.Data["nested"], []any{map[string]any{"key": "last"}}) {
+				t.Errorf("expected last key to win: %v", entry.Data)
+			}
+			var logs []*core.Log
+			if err := app.LogQuery().All(&logs); err != nil || len(logs) != 3 {
+				t.Fatalf("LogQuery returned %d logs, want 3: %v", len(logs), err)
+			}
+		})
 	}
 }
 

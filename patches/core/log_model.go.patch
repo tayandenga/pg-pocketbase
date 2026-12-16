@@ -15,11 +15,14 @@
  	}
  
  	// @todo once added in the standard library consider replacing with
-@@ -65,7 +66,8 @@
+@@ -65,7 +66,11 @@
  			return nil, err
  		}
  
-+		rawData = sanitizeLogJSON(rawData)
++		rawData, err = sanitizeLogJSON(rawData)
++		if err != nil {
++			return nil, err
++		}
  		if int64(len(rawData)) > maxDataSize {
  			truncatedData := types.JSONMap[any]{}
  

@@ -4,8 +4,8 @@ package core
 
 import "log"
 
-func sanitizeLogMessage(message string) string { return message }
-func sanitizeLogJSON(raw []byte) []byte        { return raw }
+func sanitizeLogMessage(message string) string   { return message }
+func sanitizeLogJSON(raw []byte) ([]byte, error) { return raw, nil }
 
 func saveBatchLog(txApp App, model *Log) error {
 	if err := txApp.AuxSave(model); err != nil {

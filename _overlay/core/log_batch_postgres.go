@@ -4,8 +4,12 @@ package core
 
 import (
 	"bytes"
+	"encoding/json"
+	"encoding/json/jsontext"
 	"log"
 	"strings"
+
+	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 func sanitizeLogMessage(message string) string {
@@ -15,11 +19,12 @@ func sanitizeLogMessage(message string) string {
 // Work on the freshly encoded JSON so keys, nested strings and raw JSON
 // are covered without mutating caller data or rounding large numbers.
 // Skip each escape as a unit so a literal "\\u0000" stays intact.
-func sanitizeLogJSON(raw []byte) []byte {
+func sanitizeLogJSON(raw []byte) ([]byte, error) {
 	const nul = `\u0000`
 	if !bytes.Contains(raw, []byte(nul)) {
-		return raw
+		return raw, nil
 	}
+	size := len(raw)
 	out := raw[:0]
 	for len(raw) > 0 {
 		if bytes.HasPrefix(raw, []byte(nul)) {
@@ -33,7 +38,20 @@ func sanitizeLogJSON(raw []byte) []byte {
 		out = append(out, raw[:n]...)
 		raw = raw[n:]
 	}
-	return out
+	// jsontext checks for duplicate names at every depth.
+	if len(out) == size || jsontext.Value(out).IsValid() {
+		return out, nil
+	}
+
+	// Stripping NULs can collapse distinct keys at any depth. Match jsonb's
+	// last-key-wins behavior on legacy json too, without rounding numbers.
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	decoder.UseNumber()
+	var data types.JSONMap[any]
+	if err := decoder.Decode(&data); err != nil {
+		return nil, err
+	}
+	return data.MarshalJSON()
 }
 
 // A rejected INSERT aborts the transaction until we roll back to the
