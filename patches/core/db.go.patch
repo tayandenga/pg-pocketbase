@@ -1,0 +1,41 @@
+--- upstream/core/db.go
++++ pocketbase/core/db.go
+@@ -71,7 +71,13 @@
+ // AuxModelQuery creates a new preconfigured select auxiliary.db query with preset
+ // SELECT, FROM and other common fields based on the provided model.
+ func (app *BaseApp) AuxModelQuery(m Model) *dbx.SelectQuery {
+-	return app.modelQuery(app.AuxConcurrentDB(), m)
++	q := app.modelQuery(app.AuxConcurrentDB(), m)
++	if _, ok := m.(*Log); ok {
++		if filter := LogTenantFilter(app); filter != nil {
++			q.AndWhere(filter)
++		}
++	}
++	return q
+ }
+ 
+ func (app *BaseApp) modelQuery(db dbx.Builder, m Model) *dbx.SelectQuery {
+@@ -130,9 +136,8 @@
+ 			}
+ 
+ 			return baseLockRetry(func(attempt int) error {
+-				_, err := db.Delete(e.Model.TableName(), dbx.HashExp{
+-					idColumn: pk,
+-				}).WithContext(e.Context).Execute()
++				where := modelPKFilter(e.App, e.Model, pk)
++				_, err := db.Delete(e.Model.TableName(), where).WithContext(e.Context).Execute()
+ 
+ 				return err
+ 			}, defaultMaxLockRetries)
+@@ -402,9 +407,8 @@
+ 						return errors.New("primary key change is not allowed")
+ 					}
+ 
+-					_, err = db.Update(e.Model.TableName(), data, dbx.HashExp{
+-						idColumn: e.Model.LastSavedPK(),
+-					}).WithContext(e.Context).Execute()
++					where := modelPKFilter(e.App, e.Model, e.Model.LastSavedPK())
++					_, err = db.Update(e.Model.TableName(), data, where).WithContext(e.Context).Execute()
+ 
+ 					return err
+ 				}

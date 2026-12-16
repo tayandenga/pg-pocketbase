@@ -1,0 +1,20 @@
+--- upstream/apis/logs.go
++++ pocketbase/apis/logs.go
+@@ -31,7 +31,7 @@
+ 	fieldResolver := search.NewSimpleFieldResolver(logFilterFields...)
+ 
+ 	result, err := search.NewProvider(fieldResolver).
+-		Query(e.App.AuxModelQuery(&core.Log{})).
++		Query(e.App.LogQuery()).
+ 		ParseAndExec(e.Request.URL.Query().Encode(), &[]*core.Log{})
+ 
+ 	if err != nil {
+@@ -79,7 +79,7 @@
+ 
+ func logsTruncate(e *core.RequestEvent) error {
+ 	// delete all rows directly (aka. no model hooks will be fired)
+-	_, err := e.App.AuxNonconcurrentDB().Delete((&core.Log{}).TableName(), nil).Execute()
++	_, err := e.App.AuxNonconcurrentDB().Delete(core.LogsTableName, core.LogTenantFilter(e.App)).Execute()
+ 	if err != nil {
+ 		return e.InternalServerError("Failed to truncate all logs.", err)
+ 	}

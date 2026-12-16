@@ -61,6 +61,7 @@ type pgConfig struct {
 	auxDBName        string
 	schema           string
 	schemaSet        bool
+	logTenant        string
 	enableBridge     bool
 	pbConfig         pocketbase.Config
 
@@ -94,6 +95,7 @@ func defaultPgConfig() pgConfig {
 		dataDBName:       "pb_data",
 		auxDBName:        "pb_auxiliary",
 		schema:           os.Getenv("PGPB_SCHEMA"),
+		logTenant:        os.Getenv("PGPB_LOG_TENANT"),
 
 		bridgeMaxOpenConns:         DefaultBridgeMaxOpenConns,
 		backupLockMaxOpenConns:     DefaultBackupLockMaxOpenConns,
@@ -195,6 +197,13 @@ func WithAuxDBName(name string) Option {
 	return func(c *pgConfig) { c.auxDBName = name }
 }
 
+// WithLogTenant sets the tenant written to and selected from the auxiliary
+// log table. An explicit empty value overrides PGPB_LOG_TENANT and leaves
+// reads and retention unscoped.
+func WithLogTenant(tenant string) Option {
+	return func(c *pgConfig) { c.logTenant = tenant }
+}
+
 // WithPocketBaseConfig allows passing a custom PocketBase config.
 func WithPocketBaseConfig(cfg pocketbase.Config) Option {
 	return func(c *pgConfig) { c.pbConfig = cfg }
@@ -234,6 +243,7 @@ func NewWithPostgres(connectionString string, opts ...Option) *pocketbase.Pocket
 	pbCfg.AuxMaxIdleConns = cfg.auxMaxIdleConns
 
 	app := pocketbase.NewWithConfig(pbCfg)
+	app.Store().Set("pgpb_log_tenant", cfg.logTenant)
 	if cfg.schema != "" {
 		app.Store().Set("pgpb_schema_lock_salt", hashJobID(cfg.schema))
 	}

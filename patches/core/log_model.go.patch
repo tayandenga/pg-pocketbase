@@ -1,7 +1,11 @@
 --- upstream/core/log_model.go
 +++ pocketbase/core/log_model.go
-@@ -44,10 +44,11 @@
+@@ -42,12 +42,15 @@
+ 		"level":   l.Level,
+ 	}
  
++	setLogTenant(app, result)
++
  	// truncate the raw message bytes
  	// (this is expected to be very rare so it is ok even if multi-byte chars)
 -	if int64(len(l.Message)) > defaultMaxLogMessageSize {
@@ -15,7 +19,7 @@
  	}
  
  	// @todo once added in the standard library consider replacing with
-@@ -65,7 +66,11 @@
+@@ -65,5 +68,9 @@
  			return nil, err
  		}
  
@@ -25,5 +29,3 @@
 +		}
  		if int64(len(rawData)) > maxDataSize {
  			truncatedData := types.JSONMap[any]{}
- 
- 			// ignore syntax errors in case of truncated incomplete json

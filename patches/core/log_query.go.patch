@@ -9,3 +9,16 @@
  		GroupBy("date")
  
  	if expr != nil {
+@@ -59,7 +59,11 @@
+ 	formattedDate := createdBefore.UTC().Format(types.DefaultDateLayout)
+ 	expr := dbx.NewExp("[[created]] <= {:date}", dbx.Params{"date": formattedDate})
+ 
+-	_, err := app.auxNonconcurrentDB.Delete((&Log{}).TableName(), expr).Execute()
++	var where dbx.Expression = expr
++	if filter := LogTenantFilter(app); filter != nil {
++		where = dbx.And(expr, filter)
++	}
++	_, err := app.auxNonconcurrentDB.Delete((&Log{}).TableName(), where).Execute()
+ 
+ 	return err
+ }
