@@ -1,6 +1,7 @@
 package pgpb
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -263,3 +264,9 @@ func BootstrapFunctions(connString string, dbName string) error {
 
 // bootstrapLockID serializes BootstrapFunctions across instances.
 var bootstrapLockID = hashJobID("pgpb_bootstrap_functions")
+
+// BootstrapFunctionsTx installs the PocketBase shims in an existing transaction.
+// Use it when the schema and the shims must be committed or rolled back together.
+func BootstrapFunctionsTx(ctx context.Context, tx *sql.Tx) error {
+	return ensureSchemaTx(ctx, tx, bootstrapLockID, functionShims)
+}

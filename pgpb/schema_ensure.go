@@ -44,11 +44,18 @@ func ensureSchema(db *sql.DB, lockID int64, items []schemaItem) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := ensureSchemaTx(ctx, tx, lockID, missing); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func ensureSchemaTx(ctx context.Context, tx *sql.Tx, lockID int64, items []schemaItem) error {
 	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", lockID); err != nil {
 		return err
 	}
 
-	missing, err = missingItems(ctx, tx, missing)
+	missing, err := missingItems(ctx, tx, items)
 	if err != nil {
 		return err
 	}
@@ -58,7 +65,7 @@ func ensureSchema(db *sql.DB, lockID int64, items []schemaItem) error {
 		}
 	}
 
-	return tx.Commit()
+	return nil
 }
 
 func missingItems(ctx context.Context, q querier, items []schemaItem) ([]schemaItem, error) {

@@ -10,7 +10,9 @@ setup:
 # databases on it. There is deliberately no default address.
 test-pg:
 	@test -n "$$PG_TEST_URL" || { echo "PG_TEST_URL is not set: point it at a disposable PostgreSQL server"; exit 1; }
-	GOWORK=off go test -tags postgres -count=1 -race ./pgpb/
+	GOWORK=off go test -tags postgres -count=1 -race ./pgpb/ ./pgbackup/ ./cmd/pgpb-backup/
+	@deps=$$(GOWORK=off go list -tags "postgres,no_default_driver" -deps ./examples/basic/) || exit 1; \
+	if printf '%s\n' "$$deps" | grep -Eq '^modernc\.org/sqlite(/|$$)'; then echo "SQLite linked into server"; exit 1; fi
 	cd pocketbase && GOWORK=off go test -tags postgres -count=1 -race -run Postgres ./migrations/ ./core/ ./tools/dbutils/
 	cd pocketbase && GOWORK=off go test -count=1 -race ./tools/logger/
 
