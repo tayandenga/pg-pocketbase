@@ -1,0 +1,26 @@
+--- upstream/core/log_model.go
++++ pocketbase/core/log_model.go
+@@ -44,10 +44,11 @@
+ 
+ 	// truncate the raw message bytes
+ 	// (this is expected to be very rare so it is ok even if multi-byte chars)
+-	if int64(len(l.Message)) > defaultMaxLogMessageSize {
+-		result["message"] = l.Message[:defaultMaxLogMessageSize]
++	message := sanitizeLogMessage(l.Message)
++	if int64(len(message)) > defaultMaxLogMessageSize {
++		result["message"] = message[:defaultMaxLogMessageSize]
+ 	} else {
+-		result["message"] = l.Message
++		result["message"] = message
+ 	}
+ 
+ 	// @todo once added in the standard library consider replacing with
+@@ -65,7 +66,8 @@
+ 			return nil, err
+ 		}
+ 
++		rawData = sanitizeLogJSON(rawData)
+ 		if int64(len(rawData)) > maxDataSize {
+ 			truncatedData := types.JSONMap[any]{}
+ 
+ 			// ignore syntax errors in case of truncated incomplete json

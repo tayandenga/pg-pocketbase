@@ -1,0 +1,122 @@
+package pgpb
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/pocketbase/pocketbase"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/logger"
+	"github.com/pocketbase/pocketbase/tools/types"
+)
+
+func newLogTestApp(t *testing.T) *pocketbase.PocketBase {
+	t.Helper()
+	dbs := newSettingsTestDBs(t, "pgpb_logs")
+	app := NewWithPostgres(dbs.pgURL, WithDataDBName(dbs.data), WithAuxDBName(dbs.aux),
+		WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir()}))
+	t.Cleanup(func() { shutdownTestApp(app) })
+	if err := app.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+// Flush synchronously through PocketBase's real batch writer. Restore
+// the standard logger before reading the captured output.
+func flushTestLogs(t *testing.T, app core.App) string {
+	t.Helper()
+	var output bytes.Buffer
+	func() {
+		defer log.SetOutput(log.Writer())
+		log.SetOutput(&output)
+		ctx := context.WithValue(context.Background(), logger.BlockKey, true)
+		if err := app.Logger().Handler().(*logger.BatchHandler).WriteAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	return output.String()
+}
+
+func TestPostgresLogBatchNUL(t *testing.T) {
+	app := newLogTestApp(t)
+	for i := range 20 {
+		switch i {
+		case 1:
+			app.Logger().Info("h\x00ealth", "seq", i, "url", "/api/health?x=\x00",
+				"nested", []any{map[string]any{"k\x00ey": []string{"a\x00b", "c\x00"}}},
+				"raw", types.JSONRaw(`{"value":"d\u0000e"}`),
+				"array", json.RawMessage(`["f\u0000g",9007199254740993]`),
+				"literal", `\u0000`, "slash", "\\\x00")
+		case 2:
+			app.Logger().Info("request", "seq", i, "url", "/status?t=secret-token-xyz")
+		default:
+			app.Logger().Info("request", "seq", i)
+		}
+	}
+	output := flushTestLogs(t, app)
+	if strings.Contains(output, "secret-token-xyz") || strings.Contains(output, "Failed to write log") {
+		t.Error("unexpected log write failure or leaked query token")
+	}
+
+	var count int
+	err := app.AuxDB().NewQuery(`SELECT count(DISTINCT data->>'seq') FROM "_logs"`).Row(&count)
+	if err != nil || count != 20 {
+		t.Fatalf("stored %d of 20 log rows: %v", count, err)
+	}
+	var clean bool
+	err = app.AuxDB().NewQuery(`SELECT message = 'health' AND data = '{
+		"seq":1, "url":"/api/health?x=", "nested":[{"key":["ab","c"]}],
+		"raw":{"value":"de"}, "array":["fg",9007199254740993],
+		"literal":"\\u0000", "slash":"\\"
+	}'::jsonb FROM "_logs" WHERE data->>'seq' = '1'`).Row(&clean)
+	if err != nil || !clean {
+		t.Fatalf("sanitized message and data did not match: %v", err)
+	}
+}
+
+func TestPostgresLogBatchIsolationAndSafeErrors(t *testing.T) {
+	app := newLogTestApp(t)
+	// Even the database error can contain the message and request URL.
+	_, err := app.AuxDB().NewQuery(`
+		CREATE FUNCTION reject_log() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.data->>'seq' = '2' THEN
+				RAISE EXCEPTION 'rejected % %', NEW.message, NEW.data;
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER reject_log BEFORE INSERT ON "_logs"
+			FOR EACH ROW EXECUTE FUNCTION reject_log()`).Execute()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range 6 {
+		if i == 2 {
+			app.Logger().Error("private-message", "seq", i, "url", "/status?t=secret-token-xyz")
+		} else {
+			app.Logger().Info(fmt.Sprintf("row %d", i), "seq", i)
+		}
+	}
+	output := flushTestLogs(t, app)
+	if strings.Count(output, "Failed to write log") != 1 {
+		t.Error("expected one log write failure")
+	}
+	for _, sensitive := range []string{"private-message", "/status", "secret-token-xyz"} {
+		if strings.Contains(output, sensitive) {
+			t.Error("failed row leaked request data")
+		}
+	}
+	var seq []int
+	err = app.AuxDB().NewQuery(`SELECT (data->>'seq')::int FROM "_logs" WHERE data ? 'seq' ORDER BY 1`).Column(&seq)
+	if err != nil || !slices.Equal(seq, []int{0, 1, 3, 4, 5}) {
+		t.Fatalf("committed sequences = %v, want rows before and after the rejection: %v", seq, err)
+	}
+}
