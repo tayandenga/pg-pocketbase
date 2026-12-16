@@ -15,6 +15,12 @@ import (
 // Complex external indexes require an explicit upgrade plan, never a lossy rewrite.
 const normalizationIdentifier = `(?:"[A-Za-z_][A-Za-z0-9_$]*"|[a-z_][a-z0-9_$]*)`
 
+// PocketBase's portable index parser splits names at whitespace. The
+// catalog query already pins the schema, so omit a quoted qualifier even
+// when it contains spaces, dots or escaped quotes. Keep the restrictions
+// on actual table names, index names, columns and expressions unchanged.
+var quotedIndexSchema = regexp.MustCompile(`^(CREATE (?:UNIQUE )?INDEX ` + normalizationIdentifier + ` ON )"(?:[^"]|"")*"\.`)
+
 var normalizationBtreePattern = regexp.MustCompile(`^CREATE (UNIQUE )?INDEX ` + normalizationIdentifier + ` ON (` + normalizationIdentifier + `\.)?` + normalizationIdentifier + ` USING btree \(` + normalizationIdentifier + `( DESC)?(, ` + normalizationIdentifier + `( DESC)?)*\)( WHERE .+)?$`)
 
 func normalizationIndexMatches(stored, catalog string) bool {
@@ -47,6 +53,7 @@ func normalizationIndexes(db dbx.Builder, table string) ([]normalizationIndex, e
 		return nil, err
 	}
 	for i := range indexes {
+		indexes[i].SQL = quotedIndexSchema.ReplaceAllString(indexes[i].SQL, "$1")
 		// PB's portable index model has no access-method field. Preserve the
 		// btree default; reject unsupported methods before any index mutation.
 		if !strings.Contains(indexes[i].SQL, " USING btree ") {

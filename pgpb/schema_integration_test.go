@@ -69,6 +69,9 @@ func TestSchemaIsolation(t *testing.T) {
 	a := start("app_one", WithSchema("app_one"))
 	replica := start("app_one", WithSchema("app_one"))
 	b := start("app_two")
+	// The owner may also bootstrap a missing schema with a quoted name.
+	const quoted = `App, "Extra"`
+	start(quoted, WithSchema(quoted))
 
 	c := core.NewBaseCollection("only_here")
 	if err := a.Save(c); err != nil {
