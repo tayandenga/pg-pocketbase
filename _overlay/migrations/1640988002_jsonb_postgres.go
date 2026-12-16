@@ -73,10 +73,32 @@ func convertJSONColumns(db dbx.Builder, query string) error {
 	if err := db.NewQuery(query).Column(&changes); err != nil {
 		return err
 	}
+	if len(changes) == 0 {
+		return nil
+	}
+
+	// pg_settings reports lock_timeout in milliseconds, regardless of the
+	// unit used by the caller. Zero disables the timeout.
+	var previous string
+	var capWait bool
+	if err := db.NewQuery(`SELECT current_setting('lock_timeout'), setting::bigint = 0 OR setting::bigint > 10000
+		FROM pg_settings WHERE name = 'lock_timeout'`).Row(&previous, &capWait); err != nil {
+		return err
+	}
+	if capWait {
+		if _, err := db.NewQuery("SET LOCAL lock_timeout = '10s'").Execute(); err != nil {
+			return err
+		}
+	}
 	for _, change := range changes {
 		if _, err := db.NewQuery(change).Execute(); err != nil {
 			return fmt.Errorf("convert JSON columns (%s): %w", change, err)
 		}
+	}
+	if capWait {
+		_, err := db.NewQuery("SELECT set_config('lock_timeout', {:timeout}, true)").
+			Bind(dbx.Params{"timeout": previous}).Execute()
+		return err
 	}
 	return nil
 }

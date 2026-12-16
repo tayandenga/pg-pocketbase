@@ -3,7 +3,9 @@ package pgpb
 import (
 	"database/sql"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	validation "github.com/pocketbase/ozzo-validation/v4"
 	"github.com/pocketbase/pocketbase"
@@ -353,5 +355,63 @@ func TestJSONBUpgradeFromPG5(t *testing.T) {
 	err = data.QueryRow(`SELECT atttypid = 'json'::regtype FROM pg_attribute WHERE attrelid = 'unrelated'::regclass AND attname = 'payload'`).Scan(&ok)
 	if err != nil || !ok {
 		t.Fatalf("unrelated JSON column: %v, %v", ok, err)
+	}
+}
+
+func TestJSONBConversionLockTimeout(t *testing.T) {
+	data, aux := "pgpb_data_"+randomSuffix(), "pgpb_aux_"+randomSuffix()
+	u := restrictedDatabases(t, data, aux)
+	// Keep a regression bounded even if the migration omits lock_timeout.
+	dbs := settingsTestDBs{withQueryParam(t, u.String(), "statement_timeout", "20s"), data, aux}
+	app := bootstrapJSONApp(t, dbs)
+	defer shutdownTestApp(app)
+	seedJSONRecords(t, app)
+	db := closingTestDB(t, u.String(), data)
+	if _, err := db.Exec("ALTER TABLE items ALTER details TYPE json"); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	if _, err := holder.Exec("LOCK TABLE items IN ACCESS SHARE MODE"); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(timeout string) error {
+		return app.RunInTransaction(func(tx core.App) error {
+			if _, err := tx.DB().NewQuery("SELECT set_config('lock_timeout', {:v}, true)").Bind(map[string]any{"v": timeout}).Execute(); err != nil {
+				return err
+			}
+			if err := tx.RunSystemMigrations(); err != nil {
+				return err
+			}
+			var current string
+			if err := tx.DB().NewQuery("SHOW lock_timeout").Row(&current); err != nil {
+				return err
+			}
+			if current != timeout {
+				t.Errorf("lock timeout changed from %s to %s", timeout, current)
+			}
+			return nil
+		})
+	}
+	for _, timeout := range []string{"100ms", "0"} {
+		start := time.Now()
+		err := run(timeout)
+		elapsed := time.Since(start)
+		if err == nil || !strings.Contains(err.Error(), "55P03") {
+			t.Fatalf("lock_timeout=%s: expected 55P03, got %v", timeout, err)
+		}
+		if (timeout == "100ms" && elapsed >= 5*time.Second) || (timeout == "0" && elapsed < 9*time.Second) {
+			t.Fatalf("lock_timeout=%s: failed after %v", timeout, elapsed)
+		}
+	}
+	if err := holder.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("30s"); err != nil {
+		t.Fatal(err)
 	}
 }
