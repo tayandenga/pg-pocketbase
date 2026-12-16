@@ -215,8 +215,15 @@ var functionShims = []schemaItem{
 func scalarEquality(left, right, function string) schemaItem {
 	signature := fmt.Sprintf("=(%s,%s)", left, right)
 	return schemaItem{
-		name:    "operator " + signature,
-		present: exists(`SELECT to_regoperator($1) IS NOT NULL`, signature),
+		name: "operator " + signature,
+		// Check the catalog in the current statement snapshot. Concurrent
+		// installers can have looked up a missing operator before waiting
+		// on the bootstrap lock. A commutator shell has no function yet.
+		present: exists(`SELECT EXISTS (
+			SELECT FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace
+			WHERE n.nspname = current_schema() AND o.oprname = '=' AND o.oprcode <> 0
+			  AND o.oprleft = $1::text::regtype AND o.oprright = $2::text::regtype
+		)`, left, right),
 		apply: execAll(fmt.Sprintf(`CREATE OPERATOR = (
 			LEFTARG = %s, RIGHTARG = %s, FUNCTION = %s, COMMUTATOR = =
 		)`, left, right, function)),
