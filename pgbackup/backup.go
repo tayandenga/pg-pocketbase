@@ -25,9 +25,24 @@ type Options struct {
 	URL, DataURL, AuxURL string
 	DataDB, AuxDB        string
 	IncludeLogs          bool
-	Force                bool // Import only
+	LogTenant            string // Requires IncludeLogs. Empty exports all and imports into the default tenant.
+	Force                bool   // Import only
 	StorageDir           string
 	S3                   *S3Config
+}
+
+// ExportOptions and ImportOptions share the existing Options API.
+type ExportOptions = Options
+type ImportOptions = Options
+
+func (o Options) validate() error {
+	if o.LogTenant != "" && !o.IncludeLogs {
+		return errors.New("--log-tenant requires --include-logs")
+	}
+	if strings.ContainsRune(o.LogTenant, 0) {
+		return errors.New("invalid log tenant")
+	}
+	return o.validateStorage()
 }
 
 // ErrNotEmpty indicates that Import would replace existing data.
@@ -100,11 +115,11 @@ func sqliteDB(ctx context.Context, file string, readOnly bool) (*sql.DB, error) 
 
 // Export publishes a complete archive by renaming a temporary file in the
 // output directory. Each PostgreSQL database has its own read-only snapshot.
-func Export(ctx context.Context, output string, o Options) error {
+func Export(ctx context.Context, output string, o ExportOptions) error {
 	if output == "" {
 		return errors.New("output path required")
 	}
-	if err := o.validateStorage(); err != nil {
+	if err := o.validate(); err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp("", "pgbackup-*")
@@ -140,7 +155,7 @@ func (o Options) exportDB(ctx context.Context, file string, aux bool) error {
 		return err
 	}
 	defer dst.Rollback()
-	c := converter{ctx: ctx, dst: dst}
+	c := converter{ctx: ctx, dst: dst, logTenant: o.LogTenant}
 	if src != nil {
 		c.src = src
 	}
@@ -153,8 +168,8 @@ func (o Options) exportDB(ctx context.Context, file string, aux bool) error {
 // Import restores an archive into existing databases. All schema and row
 // changes are transactional within each database. Storage and the two
 // commits cannot participate in a single transaction.
-func Import(ctx context.Context, input string, o Options) error {
-	if err := o.validateStorage(); err != nil {
+func Import(ctx context.Context, input string, o ImportOptions) error {
+	if err := o.validate(); err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp("", "pgbackup-*")
@@ -179,7 +194,7 @@ func Import(ctx context.Context, input string, o Options) error {
 				return err
 			}
 			defer logs.Close()
-		} else if !os.IsNotExist(err) {
+		} else if !os.IsNotExist(err) || o.LogTenant != "" {
 			return err
 		}
 	}
@@ -218,12 +233,12 @@ func Import(ctx context.Context, input string, o Options) error {
 			return fmt.Errorf("bootstrap: %w", err)
 		}
 	}
+	c := converter{ctx: ctx, src: data, dst: main, toPG: true, logTenant: o.LogTenant}
 	if o.Force {
-		if err := clearPocketBase(ctx, main, aux); err != nil {
+		if err := c.clearPocketBase(main, aux); err != nil {
 			return err
 		}
 	}
-	c := converter{ctx: ctx, src: data, dst: main, toPG: true}
 	if err := c.convert(false); err != nil {
 		return fmt.Errorf("import data: %w", err)
 	}

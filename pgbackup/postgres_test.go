@@ -50,7 +50,7 @@ func newTarget(t *testing.T) Options {
 
 func checkPG(t *testing.T, o Options, create bool) string {
 	t.Helper()
-	app := pgpb.NewWithPostgres(o.URL, pgpb.WithDataDBName(o.DataDB), pgpb.WithAuxDBName(o.AuxDB),
+	app := pgpb.NewWithPostgres(o.URL, pgpb.WithDataDBName(o.DataDB), pgpb.WithAuxDBName(o.AuxDB), pgpb.WithLogTenant(o.LogTenant),
 		pgpb.WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: filepath.Dir(o.StorageDir), DefaultEncryptionEnv: encryptionEnv}))
 	defer stopApp(app)
 	check(t, app.Bootstrap())
@@ -181,6 +181,52 @@ func TestPortableBackups(t *testing.T) {
 		sqlite(t, dir, digest, o.IncludeLogs)
 		return file
 	}
+	t.Run("tenant CLI round trip", func(t *testing.T) {
+		src, dst := newTarget(t), newTarget(t)
+		src.LogTenant, dst.LogTenant = "alpha", "alpha"
+		sum := checkPG(t, src, true)
+		execTarget(t, src, true, `INSERT INTO _logs(tenant,message) VALUES ('beta','private')`)
+		bin, file := filepath.Join(t.TempDir(), "backup"), filepath.Join(t.TempDir(), "backup.zip")
+		build := exec.CommandContext(ctx, "go", "build", "-tags", "postgres,no_default_driver", "-o", bin, "../cmd/pgpb-backup")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build CLI: %v: %s", err, out)
+		}
+		run := func(o Options, args ...string) {
+			t.Helper()
+			args = append(args, "--data-db", o.DataDB, "--aux-db", o.AuxDB, "--storage-dir", o.StorageDir,
+				"--include-logs", "--log-tenant", o.LogTenant)
+			cmd := exec.CommandContext(ctx, bin, args...)
+			cmd.Env = append(os.Environ(), "PG_URL="+o.URL)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("CLI: %v: %s", err, out)
+			}
+		}
+		run(src, "export", "--output", file)
+		dir := t.TempDir()
+		check(t, extract(ctx, file, dir, true))
+		sqlite(t, dir, sum, true)
+		db, err := sqliteDB(ctx, filepath.Join(dir, "auxiliary.db"), true)
+		check(t, err)
+		defer db.Close()
+		var ok bool
+		check(t, db.QueryRow(`SELECT count(*)=1 AND NOT EXISTS
+			(SELECT 1 FROM pragma_table_info('_logs') WHERE name='tenant') FROM _logs`).Scan(&ok))
+		if !ok {
+			t.Fatal("tenant metadata or another tenant's logs in SQLite archive")
+		}
+
+		run(dst, "import", "--input", file)
+		execTarget(t, dst, true, `INSERT INTO _logs(tenant,message) VALUES ('beta','keep'), ('alpha','replace')`)
+		run(dst, "import", "--input", file, "--force")
+		tx, closeDB, err := dst.postgres(ctx, true, true)
+		check(t, err)
+		defer closeDB()
+		check(t, tx.QueryRow(`SELECT count(*)=2 AND count(*) FILTER (WHERE tenant='alpha' AND message='ready')=1
+			AND count(*) FILTER (WHERE tenant='beta' AND message='keep')=1 FROM _logs`).Scan(&ok))
+		if !ok || checkPG(t, dst, false) != sum {
+			t.Fatal("scoped restore changed another tenant or lost data")
+		}
+	})
 	t.Run("oversized field", func(t *testing.T) {
 		field := strings.Repeat("x", 64)
 		t.Setenv("BACKUP_TEST_LONG_FIELD", field)
@@ -205,9 +251,9 @@ func TestPortableBackups(t *testing.T) {
 		tx, closeDB, err := dst.postgres(ctx, false, true)
 		check(t, err)
 		var count int
-		check(t, tx.QueryRowContext(ctx, "SELECT count(*) FROM _migrations WHERE file IN ($1,$2)", overlayMigrations[0], overlayMigrations[1]).Scan(&count))
+		check(t, tx.QueryRowContext(ctx, "SELECT count(*) FROM _migrations WHERE file IN ($1,$2,$3)", overlayMigrations[0], overlayMigrations[1], overlayMigrations[2]).Scan(&count))
 		closeDB()
-		if count != 2 {
+		if count != len(overlayMigrations) {
 			t.Fatal("overlay migrations missing before startup")
 		}
 		if checkPG(t, dst, false) != sum {

@@ -30,13 +30,22 @@ func (c converter) copyTable(name string, cols []column) error {
 	if len(cols) == 0 {
 		return errors.New("no fields")
 	}
-	var names, defs, params []string
+	var names, defs, params, projection []string
+	var args []any
 	for i, col := range cols {
 		if err := c.checkIdentifier(col.name); err != nil {
 			return err
 		}
 		q := quote(col.name)
 		names = append(names, q)
+		if c.toPG && name == "_logs" && col.name == "tenant" {
+			// A portable archive never supplies a tenant, even if a custom
+			// source table happens to include such a column.
+			projection = append(projection, "$1")
+			args = append(args, c.logTenant)
+		} else {
+			projection = append(projection, "s."+q)
+		}
 		def := strings.Replace(col.definition, "JSONB ", "JSON ", 1)
 		if c.toPG {
 			def = strings.Replace(def, "JSON ", "JSONB ", 1)
@@ -45,8 +54,10 @@ func (c converter) copyTable(name string, cols []column) error {
 		params = append(params, "$"+strconv.Itoa(i+1))
 	}
 	table := quote(name)
-	if err := c.exec("CREATE TABLE " + table + " (" + strings.Join(defs, ",") + ")"); err != nil {
-		return err
+	if name != "_logs" || !c.reuseLogs {
+		if err := c.exec("CREATE TABLE " + table + " (" + strings.Join(defs, ",") + ")"); err != nil {
+			return err
+		}
 	}
 	if c.src == nil {
 		return nil // auxiliary schema without logs
@@ -54,7 +65,12 @@ func (c converter) copyTable(name string, cols []column) error {
 
 	// Qualify every source column so SQLite can't treat a missing column
 	// as a double-quoted string literal.
-	rows, err := c.src.QueryContext(c.ctx, "SELECT s."+strings.Join(names, ",s.")+" FROM "+table+" AS s")
+	query := "SELECT " + strings.Join(projection, ",") + " FROM " + table + " AS s"
+	if !c.toPG && name == "_logs" && c.logTenant != "" {
+		query += " WHERE s.tenant = $1"
+		args = append(args, c.logTenant)
+	}
+	rows, err := c.src.QueryContext(c.ctx, query, args...)
 	if err != nil {
 		return err
 	}

@@ -24,6 +24,8 @@ type converter struct {
 	dst                 *sql.Tx
 	toPG                bool
 	maxIdentifierLength int
+	logTenant           string
+	reuseLogs           bool
 }
 
 type column struct {
@@ -59,6 +61,7 @@ func (c converter) exec(query string, args ...any) error {
 var overlayMigrations = []string{
 	"1640988001_params_value_text_postgres.go",
 	"1640988002_jsonb_postgres.go",
+	"1640988003_logs_tenant_postgres.go",
 }
 
 type tableDefinition struct {
@@ -79,10 +82,14 @@ func (c converter) systemTables(aux bool) []tableDefinition {
 	created := newColumn("created", "TEXT DEFAULT "+now+" NOT NULL")
 	updated := newColumn("updated", created.definition)
 	if aux {
-		return []tableDefinition{{"_logs", []column{
+		cols := []column{
 			id, newColumn("level", "INTEGER DEFAULT 0 NOT NULL"), newColumn("message", "TEXT DEFAULT '' NOT NULL"),
 			newColumn("data", "JSON DEFAULT '{}' NOT NULL"), created,
-		}}}
+		}
+		if c.toPG {
+			cols = append(cols, newColumn("tenant", "TEXT DEFAULT '' NOT NULL"))
+		}
+		return []tableDefinition{{"_logs", cols}}
 	}
 	return []tableDefinition{
 		{"_migrations", []column{
@@ -112,9 +119,15 @@ func (c converter) convert(aux bool) error {
 		}
 	}
 	if aux {
+		if c.reuseLogs {
+			return nil // preserve the shared table and its indexes
+		}
 		hour := `strftime('%Y-%m-%d %H:00:00', created)`
 		message := "(message)"
 		if c.toPG {
+			if err := c.systemIndex("idx_logs_tenant_created", "_logs (tenant, created)"); err != nil {
+				return err
+			}
 			hour = "left(created, 13)"
 			// A full B-tree entry can exceed the page limit for long messages.
 			message = `USING hash ("message")`

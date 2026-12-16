@@ -10,7 +10,8 @@ import (
 
 // A familiar name alone is not evidence that a relation belongs to
 // PocketBase. Check both databases before issuing the first DROP.
-func clearPocketBase(ctx context.Context, main, aux *sql.Tx) error {
+func (c *converter) clearPocketBase(main, aux *sql.Tx) error {
+	ctx := c.ctx
 	for _, tx := range []*sql.Tx{main, aux} {
 		if _, err := tx.ExecContext(ctx, `SELECT set_config('search_path', quote_ident(current_schema()), true)`); err != nil {
 			return err
@@ -24,14 +25,45 @@ func clearPocketBase(ctx context.Context, main, aux *sql.Tx) error {
 	if err := aux.QueryRowContext(ctx, `SELECT to_regclass('_logs') IS NOT NULL`).Scan(&logs); err != nil {
 		return err
 	}
+	if logs {
+		table := c.systemTables(true)[0]
+		// Unscoped restores can also replace a pre-tenant PocketBase table.
+		if c.logTenant == "" {
+			var legacy bool
+			if err := aux.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT FROM pg_attribute
+				WHERE attrelid = '_logs'::regclass AND attname='tenant' AND NOT attisdropped)`).Scan(&legacy); err != nil {
+				return err
+			}
+			if legacy {
+				table.columns = table.columns[:len(table.columns)-1]
+			}
+		}
+		if err := checkRelation(ctx, aux, table, false); err != nil {
+			return err
+		}
+		c.reuseLogs = c.logTenant != ""
+	}
 	if !catalog {
-		if other || logs {
+		if other || (logs && !c.reuseLogs) {
 			return errors.New("refusing to replace existing system tables without a PocketBase catalog")
 		}
-		return nil
+	} else if err := c.clearData(main); err != nil {
+		return err
 	}
 
-	c := converter{toPG: true}
+	if c.reuseLogs {
+		_, err := aux.ExecContext(ctx, "DELETE FROM _logs WHERE tenant = $1", c.logTenant)
+		return err
+	}
+	if logs {
+		_, err := aux.ExecContext(ctx, `DROP TABLE "_logs"`)
+		return err
+	}
+	return nil
+}
+
+func (c converter) clearData(main *sql.Tx) error {
+	ctx := c.ctx
 	var tables, views []string
 	for _, table := range c.systemTables(false) {
 		if err := checkRelation(ctx, main, table, false); err != nil {
@@ -48,11 +80,6 @@ func clearPocketBase(ctx context.Context, main, aux *sql.Tx) error {
 	}
 	if !initialized {
 		return errors.New("refusing to replace _migrations without the PocketBase initialization migration")
-	}
-	if logs {
-		if err := checkRelation(ctx, aux, c.systemTables(true)[0], false); err != nil {
-			return err
-		}
 	}
 	list, err := readCollections(ctx, main)
 	if err != nil {
@@ -77,12 +104,7 @@ func clearPocketBase(ctx context.Context, main, aux *sql.Tx) error {
 			return err
 		}
 	}
-	if _, err := main.ExecContext(ctx, "DROP TABLE "+strings.Join(tables, ",")); err != nil {
-		return err
-	}
-	if logs {
-		_, err = aux.ExecContext(ctx, `DROP TABLE "_logs"`)
-	}
+	_, err = main.ExecContext(ctx, "DROP TABLE "+strings.Join(tables, ","))
 	return err
 }
 

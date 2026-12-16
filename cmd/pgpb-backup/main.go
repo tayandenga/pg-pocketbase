@@ -59,6 +59,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	aux := flags.String("aux-url-env", "", "environment variable for the full auxiliary database URL")
 	flags.StringVar(&o.DataDB, "data-db", "pb_data", "data database name")
 	flags.StringVar(&o.AuxDB, "aux-db", "pb_auxiliary", "auxiliary database name")
+	flags.StringVar(&o.LogTenant, "log-tenant", "", "export or replace logs only for this tenant (requires --include-logs)")
 	flags.BoolVar(&o.IncludeLogs, "include-logs", false, "copy log entries")
 	flags.StringVar(&o.StorageDir, "storage-dir", "", "local storage directory")
 	s3 := flags.Bool("s3", false, "copy files from or to S3")

@@ -187,7 +187,7 @@ func verify(t *testing.T, app core.App, postgres, logs bool) string {
 	var migrations, overlays int
 	check(t, app.DB().NewQuery("SELECT count(*) FROM _migrations WHERE file='custom.go' AND applied=1728000000123456").Row(&migrations))
 	check(t, app.DB().NewQuery("SELECT count(*) FROM _migrations WHERE file LIKE '%_postgres.go'").Row(&overlays))
-	if migrations != 1 || postgres && overlays != 2 || !postgres && overlays != 0 {
+	if migrations != 1 || postgres && overlays != 3 || !postgres && overlays != 0 {
 		t.Fatalf("migration counts %d/%d", migrations, overlays)
 	}
 	indexes, err := app.TableIndexes("articles")
