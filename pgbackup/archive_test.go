@@ -160,7 +160,7 @@ func TestS3Storage(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "backup.zip")
 	check(t, opt.writeArchive(t.Context(), dir, output))
 	dst := t.TempDir()
-	check(t, extract(t.Context(), output, dst, true))
+	check(t, Options{}.extract(t.Context(), output, dst, true))
 	local := Options{StorageDir: t.TempDir()}
 	check(t, local.restoreStorage(t.Context(), dst))
 	restored, err := filesystem.NewLocal(local.StorageDir)
@@ -189,5 +189,59 @@ func TestStripNUL(t *testing.T) {
 	want := `{"n":9007199254740993,"raw":"ab","e":"","pair":"\\u0000","odd":"\\"}`
 	if got := stripNUL(in); got != want {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestExtractionLimits(t *testing.T) {
+	dir := t.TempDir()
+	opt := Options{StorageDir: t.TempDir()}
+	for _, file := range []string{"data.db", "auxiliary.db"} {
+		check(t, os.WriteFile(filepath.Join(dir, file), []byte("1234"), 0600))
+	}
+	check(t, os.WriteFile(filepath.Join(opt.StorageDir, "large"), []byte(strings.Repeat("x", 1<<20)), 0600))
+	file := filepath.Join(t.TempDir(), "limits.zip")
+	check(t, opt.writeArchive(t.Context(), dir, file))
+	for _, tc := range []struct {
+		entries  int
+		expanded int64
+		storage  bool
+		want     string
+	}{
+		{-1, 0, false, "negative"},
+		{0, -1, false, "negative"},
+		{2, 0, false, "entry limit"},
+		{3, 7, false, "byte limit"},
+		{3, 8, false, ""},
+		{3, (1 << 20) + 7, true, "byte limit"},
+		{3, (1 << 20) + 8, true, ""},
+		{0, 0, true, ""},
+	} {
+		o := ImportOptions{MaxEntries: tc.entries, MaxExpandedBytes: tc.expanded}
+		err := o.extract(t.Context(), file, t.TempDir(), tc.storage)
+		if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want))) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
+const errorMarker = "synthetic-private-marker"
+
+func failingS3(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, "<Error><Code>AccessDenied</Code><Message>"+errorMarker+"</Message></Error>")
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestS3FailureRedaction(t *testing.T) {
+	cfg := S3Config{Endpoint: failingS3(t).URL, Region: "region", Bucket: "files", AccessKey: "key", Secret: errorMarker, ForcePathStyle: true}
+	z := zip.NewWriter(io.Discard)
+	defer z.Close()
+	if err := cfg.export(t.Context(), z); err == nil || strings.Contains(err.Error(), errorMarker) || !strings.Contains(err.Error(), "cannot list S3") {
+		t.Fatal("expected a redacted S3 list error")
 	}
 }

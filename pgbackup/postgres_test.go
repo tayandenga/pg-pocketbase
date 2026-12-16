@@ -177,7 +177,7 @@ func TestPortableBackups(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "backup.zip")
 		check(t, Export(ctx, file, o))
 		dir := t.TempDir()
-		check(t, extract(ctx, file, dir, true))
+		check(t, Options{}.extract(ctx, file, dir, true))
 		sqlite(t, dir, digest, o.IncludeLogs)
 		return file
 	}
@@ -201,9 +201,19 @@ func TestPortableBackups(t *testing.T) {
 				t.Fatalf("CLI: %v: %s", err, out)
 			}
 		}
+		t.Run("S3 error output", func(t *testing.T) {
+			cmd := exec.CommandContext(ctx, bin, "export", "--data-db", src.DataDB, "--output", file, "--s3")
+			cmd.Env = append(os.Environ(), "PG_URL="+src.URL, "PB_S3_ENDPOINT="+failingS3(t).URL,
+				"PB_S3_BUCKET=files", "PB_S3_REGION=region", "PB_S3_ACCESS_KEY=key",
+				"PB_S3_SECRET="+errorMarker, "PB_S3_FORCE_PATH_STYLE=true")
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "cannot list S3") || strings.Contains(string(out), errorMarker) {
+				t.Fatal("expected only a redacted S3 list error on the command line")
+			}
+		})
 		run(src, "export", "--output", file)
 		dir := t.TempDir()
-		check(t, extract(ctx, file, dir, true))
+		check(t, Options{}.extract(ctx, file, dir, true))
 		sqlite(t, dir, sum, true)
 		db, err := sqliteDB(ctx, filepath.Join(dir, "auxiliary.db"), true)
 		check(t, err)
@@ -314,7 +324,7 @@ func TestPortableBackups(t *testing.T) {
 		// Fail after dropping and recreating tables. The old data and logs
 		// must still be usable after both transactions roll back.
 		broken := t.TempDir()
-		check(t, extract(ctx, file, broken, false))
+		check(t, Options{}.extract(ctx, file, broken, false))
 		db, err := sqliteDB(ctx, filepath.Join(broken, "data.db"), false)
 		check(t, err)
 		_, err = db.Exec("DROP TABLE articles")

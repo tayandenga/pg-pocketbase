@@ -18,12 +18,19 @@ func validPath(name string) bool {
 
 // Validate even skipped entries. Only materialize the selected files in a
 // new private directory, never directly into an existing storage tree.
-func extract(ctx context.Context, input, dir string, storage bool) error {
+func (o Options) extract(ctx context.Context, input, dir string, storage bool) error {
+	if o.MaxEntries < 0 || o.MaxExpandedBytes < 0 {
+		return errors.New("archive limits cannot be negative")
+	}
 	z, err := zip.OpenReader(input)
 	if err != nil {
 		return err
 	}
 	defer z.Close()
+	if o.MaxEntries > 0 && len(z.File) > o.MaxEntries {
+		return errors.New("archive exceeds entry limit")
+	}
+	budget := extractionBudget{remaining: o.MaxExpandedBytes}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -58,7 +65,12 @@ func extract(ctx context.Context, input, dir string, storage bool) error {
 			r.Close()
 			return err
 		}
-		if err := errors.Join(copyStream(ctx, w, r), r.Close(), w.Close()); err != nil {
+		var dst io.Writer = w
+		if o.MaxExpandedBytes > 0 {
+			budget.dst = w
+			dst = &budget
+		}
+		if err := errors.Join(copyStream(ctx, dst, r), r.Close(), w.Close()); err != nil {
 			return err
 		}
 	}
@@ -67,6 +79,21 @@ func extract(ctx context.Context, input, dir string, storage bool) error {
 		return errors.New("missing or empty data.db")
 	}
 	return nil
+}
+
+// Count actual writes across files, independently of ZIP size metadata.
+type extractionBudget struct {
+	dst       io.Writer
+	remaining int64
+}
+
+func (b *extractionBudget) Write(p []byte) (int, error) {
+	if int64(len(p)) > b.remaining {
+		return 0, errors.New("archive exceeds expanded byte limit")
+	}
+	n, err := b.dst.Write(p)
+	b.remaining -= int64(n)
+	return n, err
 }
 
 func (o Options) writeArchive(ctx context.Context, dir, output string) error {

@@ -50,6 +50,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		flags.StringVar(&file, "output", "", "destination archive (required)")
 	case "import":
 		flags.StringVar(&file, "input", "", "source archive (required)")
+		flags.IntVar(&o.MaxEntries, "max-entries", 0, "maximum ZIP entries (0 for unlimited)")
+		flags.Int64Var(&o.MaxExpandedBytes, "max-bytes", 0, "maximum total bytes extracted (0 for unlimited)")
 		flags.BoolVar(&o.Force, "force", false, "replace existing PocketBase data and logs")
 	default:
 		return errors.New("expected export or import")

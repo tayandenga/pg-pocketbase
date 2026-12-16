@@ -27,6 +27,8 @@ type Options struct {
 	IncludeLogs          bool
 	LogTenant            string // Requires IncludeLogs. Empty exports all and imports into the default tenant.
 	Force                bool   // Import only
+	MaxEntries           int    // Import only, zero is unlimited
+	MaxExpandedBytes     int64  // Import only, zero is unlimited
 	StorageDir           string
 	S3                   *S3Config
 }
@@ -177,7 +179,7 @@ func Import(ctx context.Context, input string, o ImportOptions) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	if err := extract(ctx, input, dir, o.StorageDir != "" || o.S3 != nil); err != nil {
+	if err := o.extract(ctx, input, dir, o.StorageDir != "" || o.S3 != nil); err != nil {
 		return err
 	}
 	data, err := sqliteDB(ctx, filepath.Join(dir, "data.db"), true)
