@@ -122,6 +122,7 @@ func seed(t *testing.T, app core.App, postgres bool) {
 	other := core.NewRecord(col)
 	other.Set("title", "second")
 	other.Set("amount", -2)
+	other.Set("precise", 3456)
 	check(t, app.Save(other))
 	view := core.NewViewCollection("headlines")
 	view.ViewQuery = `SELECT id,title FROM articles WHERE published = TRUE`
@@ -134,7 +135,7 @@ func seed(t *testing.T, app core.App, postgres bool) {
 	ranked.ViewQuery = `SELECT (ROW_NUMBER() OVER (ORDER BY title)) AS id, title AS ` + alias + ` FROM articles WHERE title != ';'`
 	check(t, app.Save(ranked))
 	dependent := core.NewViewCollection("dependent")
-	dependent.ViewQuery = `SELECT id, "displayName" FROM ranked`
+	dependent.ViewQuery = `SELECT id, ` + alias + ` FROM ranked`
 	check(t, app.Save(dependent))
 	// Exercise out-of-order dependencies in both conversion directions.
 	_, err = app.DB().NewQuery(`UPDATE _collections SET created='2000-01-01 00:00:00.000Z' WHERE name='dependent'`).Execute()
@@ -231,6 +232,19 @@ func verify(t *testing.T, app core.App, postgres, logs bool) string {
 	}
 	if got := r.GetRaw("precise").(types.JSONRaw).String(); got != exactNumber {
 		t.Fatalf("numeric JSON scalar changed to %s", got)
+	}
+	if got := rs[1].GetRaw("precise").(types.JSONRaw).String(); got != "3456" {
+		t.Fatalf("ordinary numeric JSON scalar changed to %s", got)
+	}
+	matched, err := app.FindRecordsByFilter("articles", `precise = 3456`, "", 0, 0)
+	check(t, err)
+	if len(matched) != 1 || matched[0].Id != rs[1].Id {
+		t.Fatalf("expected filter precise = 3456 to match 1 row, got %d", len(matched))
+	}
+	mismatched, err := app.FindRecordsByFilter("articles", `precise = 456`, "", 0, 0)
+	check(t, err)
+	if len(mismatched) != 0 {
+		t.Fatalf("expected filter precise = 456 to match 0 rows, got %d", len(mismatched))
 	}
 	if got := r.GetRaw("tiny").(types.JSONRaw).String(); !postgres && got != tinyJSON {
 		t.Fatalf("unexpected JSON number representation %s", got)

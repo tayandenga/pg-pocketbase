@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,10 +138,11 @@ func (c converter) value(table string, col column, v any) (any, error) {
 					return nil, fmt.Errorf("JSON value exceeds MaxSize of %d bytes", col.maxSize)
 				}
 			}
-			// SQLite gives JSON columns numeric affinity. Bind number tokens as
-			// bytes so JSONRaw can read the original digits without coercion.
+			// SQLite gives JSON columns numeric affinity. Bind exact int64/float64
+			// values natively so json_extract and filters work; fall back to BLOB
+			// only for larger unrepresentable numbers (>4 bytes, never JSONB).
 			if raw[0] == '-' || raw[0] >= '0' && raw[0] <= '9' {
-				return []byte(raw), nil
+				return sqliteJSONNumber(raw, col.maxSize), nil
 			}
 		}
 		return raw, nil
@@ -152,6 +154,24 @@ func (c converter) value(table string, col column, v any) (any, error) {
 		}
 	}
 	return v, nil
+}
+
+// Bind exact SQLite integers and floats natively so json_extract and PocketBase
+// filters see real numbers. Values that lose precision in int64/float64 always
+// exceed 4 bytes, so a BLOB fallback never collides with SQLite's binary JSONB
+// header bytes ('3'..'9' encode 3-byte payloads, total length 4).
+func sqliteJSONNumber(raw string, maxSize int64) any {
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil && strconv.FormatInt(n, 10) == raw {
+		return n
+	}
+	if f, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		rOrig, ok1 := new(big.Rat).SetString(raw)
+		rFmt, ok2 := new(big.Rat).SetString(strconv.FormatFloat(f, 'f', -1, 64))
+		if ok1 && ok2 && rOrig.Cmp(rFmt) == 0 && (len(raw) <= 4 || maxSize == 0 || int64(len(strconv.FormatFloat(f, 'g', -1, 64))) <= maxSize) {
+			return f
+		}
+	}
+	return []byte(raw)
 }
 
 // PostgreSQL NUMERIC arrives as a decimal string. Bind an integer or REAL

@@ -225,12 +225,15 @@ func (c converter) collections() error {
 			}
 		}
 	}
-	return c.views(views)
+	return c.views(views, mixedCaseColumns(list))
 }
 
 // Inspect the actual query output, since PostgreSQL folds unquoted aliases
 // to lowercase. Preserve query order and PocketBase's string record IDs.
-func (c converter) createView(v collection, query string) error {
+func (c converter) createView(v collection, query string, mixed map[string]string) error {
+	if c.toPG && len(mixed) > 0 {
+		query = quoteMixedIdentifiers(query, mixed)
+	}
 	from := " FROM (" + query + "\n) AS pb_view"
 	rows, err := c.dst.QueryContext(c.ctx, "SELECT *"+from+" LIMIT 0")
 	if err != nil {
@@ -265,7 +268,7 @@ func (c converter) createView(v collection, query string) error {
 }
 
 // Probing the query requires referenced views to exist on both engines.
-func (c converter) views(views []collection) error {
+func (c converter) views(views []collection, mixed map[string]string) error {
 	pending := views
 	for len(pending) > 0 {
 		var retry []collection
@@ -279,7 +282,7 @@ func (c converter) views(views []collection) error {
 					return err
 				}
 			}
-			err := c.createView(v, opt.ViewQuery)
+			err := c.createView(v, opt.ViewQuery, mixed)
 			if err != nil {
 				var pg *pgconn.PgError
 				missing := errors.As(err, &pg) && pg.Code == "42P01" || !c.toPG && strings.Contains(err.Error(), "no such table:")
@@ -438,4 +441,117 @@ func portableSQL(s string) (string, error) {
 		return "", errors.New("expected a single SQL expression")
 	}
 	return b.String(), nil
+}
+
+// Collect unambiguous mixed-case column names declared across all collections
+// so unquoted SQLite references (e.g. displayName) resolve on PostgreSQL.
+func mixedCaseColumns(list []collection) map[string]string {
+	seen := make(map[string]string)
+	ambiguous := make(map[string]bool)
+	for _, col := range list {
+		for _, f := range col.fields {
+			name := f.GetName()
+			lower := strings.ToLower(name)
+			if prev, ok := seen[lower]; ok && prev != name {
+				ambiguous[lower] = true
+			} else {
+				seen[lower] = name
+			}
+		}
+	}
+	mixed := make(map[string]string)
+	for lower, name := range seen {
+		if !ambiguous[lower] && name != lower {
+			mixed[lower] = name
+		}
+	}
+	return mixed
+}
+
+func isIdentStart(r byte) bool {
+	return r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+}
+
+func isIdentChar(r byte) bool {
+	return isIdentStart(r) || (r >= '0' && r <= '9') || r == '$'
+}
+
+// Quote unambiguous unquoted references to mixed-case columns without altering
+// string literals, quoted identifiers, comments, aliases, table names, or calls.
+func quoteMixedIdentifiers(s string, mixed map[string]string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	var prevWord string
+	var afterDot bool
+	for i := 0; i < len(s); {
+		r := s[i]
+		switch {
+		case r == '\'' || r == '"':
+			quoteChar := r
+			b.WriteByte(r)
+			i++
+			for i < len(s) {
+				b.WriteByte(s[i])
+				if s[i] == quoteChar {
+					i++
+					if i < len(s) && s[i] == quoteChar {
+						b.WriteByte(s[i])
+						i++
+						continue
+					}
+					break
+				}
+				i++
+			}
+			prevWord = ""
+			afterDot = false
+		case strings.HasPrefix(s[i:], "--"):
+			n := strings.IndexAny(s[i:], "\r\n")
+			if n < 0 {
+				n = len(s) - i
+			}
+			b.WriteString(s[i : i+n])
+			i += n
+		case strings.HasPrefix(s[i:], "/*"):
+			n := strings.Index(s[i+2:], "*/")
+			if n < 0 {
+				b.WriteString(s[i:])
+				return b.String()
+			}
+			b.WriteString(s[i : i+n+4])
+			i += n + 4
+		case isIdentStart(r):
+			start := i
+			for i < len(s) && isIdentChar(s[i]) {
+				i++
+			}
+			tok := s[start:i]
+			next := i
+			for next < len(s) && (s[next] == ' ' || s[next] == '\t' || s[next] == '\r' || s[next] == '\n') {
+				next++
+			}
+			isCall := next < len(s) && s[next] == '('
+			skipPrev := !afterDot && (prevWord == "AS" || prevWord == "FROM" || prevWord == "JOIN" || prevWord == "INTO" || prevWord == "TABLE" || prevWord == "VIEW")
+			if exact, ok := mixed[strings.ToLower(tok)]; ok && !isCall && !skipPrev {
+				b.WriteString(quote(exact))
+			} else {
+				b.WriteString(tok)
+			}
+			prevWord = strings.ToUpper(tok)
+			afterDot = false
+		case r == '.':
+			b.WriteByte(r)
+			i++
+			afterDot = true
+		case r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\f':
+			b.WriteByte(r)
+			i++
+		default:
+			b.WriteByte(r)
+			i++
+			prevWord = ""
+			afterDot = false
+		}
+	}
+	return b.String()
 }

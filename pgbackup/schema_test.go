@@ -48,3 +48,31 @@ func TestShortenJSONNumbers(t *testing.T) {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }
+
+func TestQuoteMixedIdentifiers(t *testing.T) {
+	mixed := map[string]string{"displayname": "displayName"}
+	for in, want := range map[string]string{
+		`SELECT id, displayName AS label FROM ranked WHERE displayName != 'displayName'`: `SELECT id, "displayName" AS label FROM ranked WHERE "displayName" != 'displayName'`,
+		`SELECT ranked.displayName, title AS displayName FROM ranked`:                     `SELECT ranked."displayName", title AS displayName FROM ranked`,
+		`SELECT displayName(id) FROM displayName -- displayName`:                          `SELECT displayName(id) FROM displayName -- displayName`,
+	} {
+		if got := quoteMixedIdentifiers(in, mixed); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestSQLiteJSONNumber(t *testing.T) {
+	if got := sqliteJSONNumber("3456", 0); got != int64(3456) {
+		t.Fatalf("expected int64(3456), got %T %v", got, got)
+	}
+	if got := sqliteJSONNumber("3.14", 0); got != float64(3.14) {
+		t.Fatalf("expected float64(3.14), got %T %v", got, got)
+	}
+	if got := sqliteJSONNumber("9e10", 4); got != float64(9e10) {
+		t.Fatalf("expected float64(9e10), got %T %v", got, got)
+	}
+	if got, ok := sqliteJSONNumber(exactNumber, 0).([]byte); !ok || string(got) != exactNumber {
+		t.Fatalf("expected exact bytes for large integer, got %T %v", got, got)
+	}
+}
