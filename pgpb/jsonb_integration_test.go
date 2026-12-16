@@ -13,7 +13,8 @@ import (
 	"github.com/pocketbase/pocketbase/tools/types"
 )
 
-func TestJSONBNonSuperuser(t *testing.T) {
+func restrictedDatabases(t *testing.T, names ...string) *url.URL {
+	t.Helper()
 	// Only the fixture creates roles and databases. The app, including
 	// bootstrap, migrations, serve hooks and both pools, uses the owner.
 	server := getTestPostgresURL(t)
@@ -29,8 +30,7 @@ func TestJSONBNonSuperuser(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	data, aux := role+"_data", role+"_aux"
-	for _, name := range []string{data, aux} {
+	for _, name := range names {
 		if _, err := admin.Exec("CREATE DATABASE " + quoteIdent(name) + " OWNER " + quoteIdent(role)); err != nil {
 			t.Fatal(err)
 		}
@@ -38,6 +38,13 @@ func TestJSONBNonSuperuser(t *testing.T) {
 	}
 	u := mustParseConnURL(server)
 	u.User = url.UserPassword(role, password)
+	return u
+}
+
+func TestJSONBNonSuperuser(t *testing.T) {
+	data, aux := "pgpb_data_"+randomSuffix(), "pgpb_aux_"+randomSuffix()
+	u := restrictedDatabases(t, data, aux)
+	role := u.User.Username()
 	app, err := startTestApp(t, u.String(), data, aux, t.TempDir())
 	defer shutdownTestApp(app)
 	if err != nil {

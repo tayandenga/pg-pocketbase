@@ -11,13 +11,6 @@ import (
 // PostgreSQL. They must exist before any PocketBase migration runs. Each is
 // created only when missing or different (see ensureSchema).
 var functionShims = []schemaItem{
-	// pgcrypto extension for gen_random_bytes
-	{
-		name:    "extension pgcrypto",
-		present: exists(`SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto')`),
-		apply:   execAll(`CREATE EXTENSION IF NOT EXISTS "pgcrypto"`),
-	},
-
 	// A relation projected by a view can be a JSON scalar. Compare it
 	// with a text id in either order, on new and legacy columns.
 	functionItem("pgpb_text_eq_json(text, json)", `CREATE OR REPLACE FUNCTION pgpb_text_eq_json(a text, b json) RETURNS boolean AS $fn$
@@ -51,7 +44,7 @@ var functionShims = []schemaItem{
 	// Case-insensitive collation (SQLite NOCASE equivalent)
 	{
 		name:    "collation nocase",
-		present: exists(`SELECT EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'nocase')`),
+		present: exists(`SELECT EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'nocase' AND collnamespace = quote_ident(current_schema())::regnamespace)`),
 		apply: execAll(`DO $$ BEGIN
 		CREATE COLLATION IF NOT EXISTS "nocase" (
 			provider = icu,
@@ -69,15 +62,6 @@ var functionShims = []schemaItem{
 	IMMUTABLE
 	AS $fn$
 		SELECT encode(data, 'hex')
-	$fn$`),
-
-	// randomblob(integer) -> bytea (SQLite built-in)
-	functionItem("randomblob(integer)", `CREATE OR REPLACE FUNCTION randomblob(length integer)
-	RETURNS bytea
-	LANGUAGE SQL
-	VOLATILE
-	AS $fn$
-		SELECT gen_random_bytes(length)
 	$fn$`),
 
 	// uuid_generate_v7() -> uuid (RFC 9562 UUIDv7)
@@ -243,6 +227,10 @@ func scalarEquality(left, right, function string) schemaItem {
 // This must be called on each database before running migrations.
 // If the database does not exist, it will be auto-created.
 func BootstrapFunctions(connString string, dbName string) error {
+	return bootstrapFunctions(connString, dbName, "")
+}
+
+func bootstrapFunctions(connString, dbName, schema string) error {
 	u, err := url.Parse(connString)
 	if err != nil {
 		return fmt.Errorf("pgpb: invalid connection string: %w", err)
@@ -272,11 +260,40 @@ func BootstrapFunctions(connString string, dbName string) error {
 		}
 	}
 
+	// pgcrypto is database-wide. Serialize its installation separately so
+	// concurrent schema owners cannot race on the extension catalog.
+	items := []schemaItem{cryptoExtension(schema)}
+	lockID := bootstrapLockID
+	if schema != "" {
+		items = append(items, schemaItem{
+			name:    "application schema",
+			present: exists("SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = $1)", schema),
+			apply:   execAll("CREATE SCHEMA " + quoteIdent(schema)),
+		})
+		lockID ^= hashJobID(schema)
+	}
+	if err := ensureSchema(db, bootstrapLockID, items); err != nil {
+		return err
+	}
+	if schema != "" {
+		var active bool
+		if err := db.QueryRow("SELECT current_schema() IS NOT DISTINCT FROM $1", schema).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			return fmt.Errorf("application schema %q is inaccessible", schema)
+		}
+	}
+	shims, err := databaseShims(context.Background(), db)
+	if err != nil {
+		return err
+	}
+
 	// Missing or changed objects are created in one transaction under an
 	// advisory lock: instances starting together otherwise race on CREATE OR
 	// REPLACE FUNCTION ("tuple concurrently updated"). An unchanged database
 	// sees no DDL.
-	if err := ensureSchema(db, bootstrapLockID, functionShims); err != nil {
+	if err := ensureSchema(db, lockID, shims); err != nil {
 		return fmt.Errorf("pgpb: failed to execute function shims: %w", err)
 	}
 
@@ -289,5 +306,38 @@ var bootstrapLockID = hashJobID("pgpb_bootstrap_functions")
 // BootstrapFunctionsTx installs the PocketBase shims in an existing transaction.
 // Use it when the schema and the shims must be committed or rolled back together.
 func BootstrapFunctionsTx(ctx context.Context, tx *sql.Tx) error {
-	return ensureSchemaTx(ctx, tx, bootstrapLockID, functionShims)
+	if err := ensureSchemaTx(ctx, tx, bootstrapLockID, []schemaItem{cryptoExtension("")}); err != nil {
+		return err
+	}
+	shims, err := databaseShims(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return ensureSchemaTx(ctx, tx, bootstrapLockID, shims)
+}
+
+func cryptoExtension(schema string) schemaItem {
+	ddl := "CREATE EXTENSION IF NOT EXISTS pgcrypto"
+	if schema != "" {
+		ddl += " WITH SCHEMA public"
+	}
+	return schemaItem{
+		name:    "extension pgcrypto",
+		present: exists("SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'pgcrypto')"),
+		apply:   execAll(ddl),
+	}
+}
+
+// Bind randomblob to the actual extension namespace without exposing
+// tables from that namespace to application queries.
+func databaseShims(ctx context.Context, q querier) ([]schemaItem, error) {
+	var namespace string
+	err := q.QueryRowContext(ctx, `SELECT quote_ident(n.nspname) FROM pg_extension e
+		JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pgcrypto'`).Scan(&namespace)
+	if err != nil {
+		return nil, err
+	}
+	randomBlob := functionItem("randomblob(integer)", `CREATE OR REPLACE FUNCTION randomblob(length integer)
+		RETURNS bytea LANGUAGE SQL VOLATILE RETURN `+namespace+`.gen_random_bytes(length)`)
+	return append([]schemaItem{randomBlob}, functionShims...), nil
 }

@@ -21,8 +21,9 @@ const (
 // Without this, each replica's local app.Store() mutex is independent,
 // allowing two replicas to run backups simultaneously.
 func BindBackupLock(app *pocketbase.PocketBase, db *sql.DB) {
-	backupKey := hashJobID(backupLockID)
-	restoreKey := hashJobID(restoreLockID)
+	salt, _ := app.Store().Get("pgpb_schema_lock_salt").(int64)
+	backupKey := hashJobID(backupLockID) ^ salt
+	restoreKey := hashJobID(restoreLockID) ^ salt
 
 	app.OnBackupCreate().Bind(&hook.Handler[*core.BackupEvent]{
 		Id: "pgpb_backup_lock",

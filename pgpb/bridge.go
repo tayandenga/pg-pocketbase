@@ -61,10 +61,11 @@ type clientRecord struct {
 // RealtimeBridge coordinates multi-instance state synchronization
 // using PostgreSQL LISTEN/NOTIFY.
 type RealtimeBridge struct {
-	channelID string
-	db        *sql.DB
-	connURL   string // for dedicated pgx connections (LISTEN loops)
-	broker    *subscriptions.Broker
+	channelID     string
+	channelSuffix string
+	db            *sql.DB
+	connURL       string // for dedicated pgx connections (LISTEN loops)
+	broker        *subscriptions.Broker
 
 	// onRelisten runs every time a LISTEN connection is re-established after
 	// it was lost (not on the first connect). Notifications sent while the
@@ -90,6 +91,9 @@ const (
 	// listenPingTimeout bounds the ping; no answer means a dead connection.
 	listenPingTimeout = 5 * time.Second
 )
+
+func (b *RealtimeBridge) sharedChannel() string { return sharedBridgeChannel + b.channelSuffix }
+func (b *RealtimeBridge) cacheChannel() string  { return cacheInvalidateChannel + b.channelSuffix }
 
 // ChannelID returns this instance's unique channel identifier.
 func (b *RealtimeBridge) ChannelID() string {
@@ -239,7 +243,7 @@ func (b *RealtimeBridge) notifyShared(ctx context.Context, msgType string, data 
 		return fmt.Errorf("pgpb bridge: shared message too large (%d bytes, max %d)", len(payload), maxNotifyPayload)
 	}
 
-	_, err = b.db.ExecContext(ctx, "SELECT pg_notify($1, $2)", sharedBridgeChannel, string(payload))
+	_, err = b.db.ExecContext(ctx, "SELECT pg_notify($1, $2)", b.sharedChannel(), string(payload))
 	if err != nil {
 		return fmt.Errorf("pgpb bridge: notify shared: %w", err)
 	}
@@ -251,7 +255,7 @@ func (b *RealtimeBridge) notifyShared(ctx context.Context, msgType string, data 
 // parsed messages to the handler. Calls onReady once LISTEN is established.
 // Reconnects on error. Exits when ctx is cancelled.
 func (b *RealtimeBridge) listenSharedChannel(ctx context.Context, onReady func(), handler func(bridgeMessage)) {
-	b.listenLoop(ctx, sharedBridgeChannel, onReady, func(n *pgconn.Notification) {
+	b.listenLoop(ctx, b.sharedChannel(), onReady, func(n *pgconn.Notification) {
 		var msg bridgeMessage
 		if err := json.Unmarshal([]byte(n.Payload), &msg); err != nil {
 			slog.Warn("pgpb bridge: failed to parse shared notification",
@@ -410,7 +414,7 @@ func (b *RealtimeBridge) createCacheInvalidationTriggers() error {
 	items := []schemaItem{
 		functionItem("_pgpb_notify_cache_invalidate()", `CREATE OR REPLACE FUNCTION _pgpb_notify_cache_invalidate() RETURNS trigger AS $$
 		BEGIN
-			PERFORM pg_notify('cache_invalidate', TG_TABLE_NAME);
+			PERFORM pg_notify('`+b.cacheChannel()+`', TG_TABLE_NAME);
 			RETURN NULL;
 		END;
 		$$ LANGUAGE plpgsql`),
@@ -447,7 +451,7 @@ func cacheInvalidationTrigger(table string) schemaItem {
 // listenCacheInvalidation listens on the cache_invalidate channel for
 // trigger-fired notifications. Calls onReady once LISTEN is established.
 func (b *RealtimeBridge) listenCacheInvalidation(ctx context.Context, onReady func(), handler func(tableName string)) {
-	b.listenLoop(ctx, cacheInvalidateChannel, onReady, func(n *pgconn.Notification) {
+	b.listenLoop(ctx, b.cacheChannel(), onReady, func(n *pgconn.Notification) {
 		handler(n.Payload)
 	})
 }

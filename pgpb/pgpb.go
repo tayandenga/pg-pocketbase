@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,8 @@ type pgConfig struct {
 	auxMaxIdleConns  int
 	dataDBName       string
 	auxDBName        string
+	schema           string
+	schemaSet        bool
 	enableBridge     bool
 	pbConfig         pocketbase.Config
 
@@ -90,6 +93,7 @@ func defaultPgConfig() pgConfig {
 		auxMaxIdleConns:  DefaultAuxMaxIdleConns,
 		dataDBName:       "pb_data",
 		auxDBName:        "pb_auxiliary",
+		schema:           os.Getenv("PGPB_SCHEMA"),
 
 		bridgeMaxOpenConns:         DefaultBridgeMaxOpenConns,
 		backupLockMaxOpenConns:     DefaultBackupLockMaxOpenConns,
@@ -217,6 +221,11 @@ func NewWithPostgres(connectionString string, opts ...Option) *pocketbase.Pocket
 	}
 	cfg.resolvePools()
 
+	// Set the session parameter once, before deriving any pool or LISTEN URL.
+	scopedURL, schemaErr := cfg.schemaURL(connectionString)
+	if schemaErr == nil {
+		connectionString = scopedURL
+	}
 	pbCfg := cfg.pbConfig
 	pbCfg.DBConnect = routeDBConnect(connectionString, cfg)
 	pbCfg.DataMaxOpenConns = cfg.dataMaxOpenConns
@@ -225,6 +234,9 @@ func NewWithPostgres(connectionString string, opts ...Option) *pocketbase.Pocket
 	pbCfg.AuxMaxIdleConns = cfg.auxMaxIdleConns
 
 	app := pocketbase.NewWithConfig(pbCfg)
+	if cfg.schema != "" {
+		app.Store().Set("pgpb_schema_lock_salt", hashJobID(cfg.schema))
+	}
 
 	app.OnBootstrap().Bind(&hook.Handler[*core.BootstrapEvent]{
 		Id: "pgpb_log_connection_budget",
@@ -249,8 +261,11 @@ func NewWithPostgres(connectionString string, opts ...Option) *pocketbase.Pocket
 	app.OnBootstrap().Bind(&hook.Handler[*core.BootstrapEvent]{
 		Id: "pgpb_bootstrap_functions",
 		Func: func(e *core.BootstrapEvent) error {
+			if schemaErr != nil {
+				return schemaErr
+			}
 			for _, dbName := range []string{cfg.dataDBName, cfg.auxDBName} {
-				if err := BootstrapFunctions(connectionString, dbName); err != nil {
+				if err := bootstrapFunctions(connectionString, dbName, cfg.schema); err != nil {
 					return fmt.Errorf("pgpb: failed to bootstrap functions on %q: %w", dbName, err)
 				}
 			}
@@ -401,7 +416,8 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 	var loops sync.WaitGroup
 
 	bridge := &RealtimeBridge{
-		channelID:      genChannelID(),
+		channelID:      genChannelID() + schemaSuffix(cfg.schema),
+		channelSuffix:  schemaSuffix(cfg.schema),
 		db:             bridgeDB,
 		connURL:        dataConnURL,
 		reconnectDelay: cfg.listenReconnectDelay,
@@ -416,7 +432,7 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 			return
 		}
 		switch channel {
-		case sharedBridgeChannel, cacheInvalidateChannel:
+		case bridge.sharedChannel(), bridge.cacheChannel():
 		default:
 			return // direct channel: lost messages cannot be recovered
 		}
@@ -430,7 +446,7 @@ func bindBridge(app *pocketbase.PocketBase, connString string, cfg pgConfig) {
 				slog.String("error", err.Error()),
 			)
 		}
-		if channel == sharedBridgeChannel && bridge.broker != nil {
+		if channel == bridge.sharedChannel() && bridge.broker != nil {
 			if err := bridge.resyncRemoteClients(ctx, bridge.broker); err != nil {
 				slog.Warn("pgpb bridge: remote client resync after reconnect failed",
 					slog.String("error", err.Error()),

@@ -22,12 +22,18 @@ const migrationsLockID int64 = 0x706770626d696772
 // a database, and one key taken on two connections would wait for itself.
 const migrationsAuxLockID int64 = 0x706770626d617578
 
+// The zero salt preserves the lock keys of existing installations.
+func schemaLockID(app App, key int64) int64 {
+	salt, _ := app.Store().Get("pgpb_schema_lock_salt").(int64)
+	return key ^ salt
+}
+
 // lockMigrations takes a transaction-level advisory lock as the first
 // statement of the migrations data transaction. A second instance starting
 // at the same time waits here until the first one commits, then sees the
 // applied rows (READ COMMITTED) and skips them instead of running them again.
 func lockMigrations(txApp App) error {
-	_, err := txApp.DB().NewQuery("SELECT pg_advisory_xact_lock({:id})").Bind(dbx.Params{"id": migrationsLockID}).Execute()
+	_, err := txApp.DB().NewQuery("SELECT pg_advisory_xact_lock({:id})").Bind(dbx.Params{"id": schemaLockID(txApp, migrationsLockID)}).Execute()
 	return err
 }
 
@@ -42,7 +48,7 @@ func lockAuxMigrations(txApp App) error {
 		return nil
 	}
 
-	_, err := txApp.AuxDB().NewQuery("SELECT pg_advisory_xact_lock({:id})").Bind(dbx.Params{"id": migrationsAuxLockID}).Execute()
+	_, err := txApp.AuxDB().NewQuery("SELECT pg_advisory_xact_lock({:id})").Bind(dbx.Params{"id": schemaLockID(txApp, migrationsAuxLockID)}).Execute()
 	return err
 }
 

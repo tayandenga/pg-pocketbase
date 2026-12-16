@@ -21,7 +21,7 @@ func saveInitialSettings(app *BaseApp) error {
 	storedMeanwhile := false
 
 	err := app.RunInTransaction(func(txApp App) error {
-		_, err := txApp.DB().NewQuery("SELECT pg_advisory_xact_lock({:id})").Bind(dbx.Params{"id": settingsInsertLockID}).Execute()
+		_, err := txApp.DB().NewQuery("SELECT pg_advisory_xact_lock({:id})").Bind(dbx.Params{"id": schemaLockID(txApp, settingsInsertLockID)}).Execute()
 		if err != nil {
 			return err
 		}

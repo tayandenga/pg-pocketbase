@@ -40,7 +40,8 @@ func (app *BaseApp) TableInfo(tableName string) ([]*TableInfoRow, error) {
 			SELECT ccu.column_name, tc.constraint_type
 			FROM information_schema.table_constraints tc
 			JOIN information_schema.constraint_column_usage ccu
-				ON tc.constraint_name = ccu.constraint_name
+				ON tc.constraint_name = ccu.constraint_name AND tc.constraint_schema = ccu.constraint_schema
+				AND tc.table_name = ccu.table_name
 			WHERE tc.constraint_type = 'PRIMARY KEY'
 				AND tc.table_name = {:tableName}
 				AND tc.table_schema = current_schema()
@@ -72,11 +73,11 @@ func (app *BaseApp) TableIndexes(tableName string) (map[string]string, error) {
 	err := app.ConcurrentDB().NewQuery(`
 		SELECT indexname, indexdef
 		FROM pg_indexes
-		WHERE tablename = {:tableName}
+		WHERE schemaname = current_schema() AND tablename = {:tableName}
 		AND indexname NOT IN (
 			SELECT conname
 			FROM pg_constraint
-			WHERE contype = 'p' AND conrelid = {:tableName}::regclass
+			WHERE contype = 'p' AND conrelid = quote_ident({:tableName})::regclass
 		)
 	`).Bind(dbx.Params{"tableName": tableName}).All(&indexes)
 	if err != nil {

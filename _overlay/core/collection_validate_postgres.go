@@ -9,6 +9,7 @@ import "github.com/pocketbase/dbx"
 func findIndexUsedByTable(db dbx.Builder, oldName, newName, indexName string, usedTblName *string) error {
 	return db.Select("tablename").
 		From("pg_indexes").
+		AndWhere(dbx.NewExp("[[schemaname]] = current_schema()")).
 		AndWhere(dbx.NewExp("LOWER([[tablename]])!=LOWER({:oldName})", dbx.Params{"oldName": oldName})).
 		AndWhere(dbx.NewExp("LOWER([[tablename]])!=LOWER({:newName})", dbx.Params{"newName": newName})).
 		AndWhere(dbx.NewExp("LOWER([[indexname]])=LOWER({:indexName})", dbx.Params{"indexName": indexName})).
