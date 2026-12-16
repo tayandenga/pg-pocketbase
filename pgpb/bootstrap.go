@@ -167,6 +167,27 @@ var functionShims = []schemaItem{
 	END;
 	$fn$ LANGUAGE plpgsql STABLE`),
 
+	// STRICT propagates a missing coordinate before LEAST/GREATEST can
+	// discard NULL. Non-numeric field values have no distance either.
+	functionItem("pgpb_geo_distance(text, text, text, text)", `CREATE OR REPLACE FUNCTION pgpb_geo_distance(text, text, text, text)
+	RETURNS double precision LANGUAGE plpgsql IMMUTABLE STRICT AS $fn$
+	DECLARE
+		lon_a double precision;
+		lat_a double precision;
+		lon_b double precision;
+		lat_b double precision;
+	BEGIN
+		lon_a := radians($1::double precision);
+		lat_a := radians($2::double precision);
+		lon_b := radians($3::double precision);
+		lat_b := radians($4::double precision);
+		RETURN 6371 * acos(LEAST(1, GREATEST(-1,
+			cos(lat_a) * cos(lat_b) * cos(lon_b - lon_a) + sin(lat_a) * sin(lat_b))));
+	EXCEPTION WHEN data_exception THEN
+		RETURN NULL;
+	END;
+	$fn$`),
+
 	// strftime(format, time_value) -> text (SQLite strftime compatibility)
 	// Translates common SQLite format specifiers to PostgreSQL to_char patterns.
 	// SQLite evaluates dates in UTC, so the function pins its own timezone to UTC:
