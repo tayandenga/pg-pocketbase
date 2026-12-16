@@ -8,12 +8,44 @@ import (
 	"encoding/json/jsontext"
 	"log"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 func sanitizeLogMessage(message string) string {
-	return strings.ReplaceAll(message, "\x00", "")
+	message = strings.ToValidUTF8(strings.ReplaceAll(message, "\x00", ""), "\uFFFD")
+	if len(message) <= defaultMaxLogMessageSize {
+		return message
+	}
+	end := defaultMaxLogMessageSize
+	for !utf8.RuneStart(message[end]) {
+		end--
+	}
+	return message[:end]
+}
+
+// Keep complete attributes. Look one byte beyond the limit so a number
+// cut between digits cannot be mistaken for a shorter, valid value.
+func truncateLogData(raw []byte, limit int64) types.JSONMap[any] {
+	decoder := json.NewDecoder(bytes.NewReader(raw[:limit+1]))
+	decoder.UseNumber()
+	data := types.JSONMap[any]{}
+	if _, err := decoder.Token(); err != nil {
+		return data
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			break
+		}
+		var value any
+		if err := decoder.Decode(&value); err != nil || decoder.InputOffset() > limit {
+			break
+		}
+		data[key.(string)] = value
+	}
+	return data
 }
 
 // Work on the freshly encoded JSON so keys, nested strings and raw JSON

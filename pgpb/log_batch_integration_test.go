@@ -158,3 +158,22 @@ func TestPostgresLogBatchIsolationAndSafeErrors(t *testing.T) {
 		t.Fatalf("committed sequences = %v, want rows before and after the rejection: %v", seq, err)
 	}
 }
+
+func TestPostgresLogTruncation(t *testing.T) {
+	app := newLogTestApp(t)
+	prefix := strings.Repeat("a", 7999)
+	app.Logger().Info(prefix+"é", "number", int64(9007199254740993), "oversized", strings.Repeat("z", 1<<17))
+	app.Logger().Info("bad\xffencoding")
+	app.Logger().Info(strings.Repeat("a", 7996) + "🙂x")
+	flushTestLogs(t, app)
+	var ok bool
+	err := app.AuxDB().NewQuery(`SELECT count(*)=3 AND
+		bool_or(message=repeat('a',7999) AND data->>'number'='9007199254740993'
+			AND data->>'__pb_truncated__'='true' AND NOT data ? 'oversized') AND
+		bool_or(message='bad�encoding') AND
+		bool_or(message=repeat('a',7996)||'🙂')
+		FROM _logs`).Row(&ok)
+	if err != nil || !ok {
+		t.Fatalf("log truncation mismatch: %v", err)
+	}
+}

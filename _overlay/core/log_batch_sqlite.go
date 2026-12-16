@@ -2,9 +2,24 @@
 
 package core
 
-import "log"
+import (
+	"encoding/json/v2"
+	"log"
 
-func sanitizeLogMessage(message string) string   { return message }
+	"github.com/pocketbase/pocketbase/tools/types"
+)
+
+func sanitizeLogMessage(message string) string {
+	return message[:min(len(message), defaultMaxLogMessageSize)]
+}
+
+func truncateLogData(raw []byte, limit int64) types.JSONMap[any] {
+	data := types.JSONMap[any]{}
+	// Preserve upstream streaming decode behavior for incomplete JSON.
+	_ = json.Unmarshal(raw[:limit], &data)
+	return data
+}
+
 func sanitizeLogJSON(raw []byte) ([]byte, error) { return raw, nil }
 
 func saveBatchLog(txApp App, model *Log) error {

@@ -1,25 +1,32 @@
 --- upstream/core/log_model.go
 +++ pocketbase/core/log_model.go
-@@ -42,12 +42,15 @@
+@@ -1,8 +1,6 @@
+ package core
+ 
+ import (
+-	"encoding/json/v2"
+-
+ 	"github.com/pocketbase/pocketbase/tools/types"
+ )
+ 
+@@ -42,13 +40,9 @@
  		"level":   l.Level,
  	}
  
-+	setLogTenant(app, result)
-+
- 	// truncate the raw message bytes
- 	// (this is expected to be very rare so it is ok even if multi-byte chars)
+-	// truncate the raw message bytes
+-	// (this is expected to be very rare so it is ok even if multi-byte chars)
 -	if int64(len(l.Message)) > defaultMaxLogMessageSize {
 -		result["message"] = l.Message[:defaultMaxLogMessageSize]
-+	message := sanitizeLogMessage(l.Message)
-+	if int64(len(message)) > defaultMaxLogMessageSize {
-+		result["message"] = message[:defaultMaxLogMessageSize]
- 	} else {
+-	} else {
 -		result["message"] = l.Message
-+		result["message"] = message
- 	}
+-	}
++	setLogTenant(app, result)
++
++	result["message"] = sanitizeLogMessage(l.Message)
  
  	// @todo once added in the standard library consider replacing with
-@@ -65,5 +68,9 @@
+ 	// WithByteLimit and WithDepthLimit as suggested in https://github.com/golang/go/issues/56733
+@@ -65,15 +59,12 @@
  			return nil, err
  		}
  
@@ -28,4 +35,15 @@
 +			return nil, err
 +		}
  		if int64(len(rawData)) > maxDataSize {
- 			truncatedData := types.JSONMap[any]{}
+-			truncatedData := types.JSONMap[any]{}
+-
+-			// ignore syntax errors in case of truncated incomplete json
+-			//
+-			// jsonv2 stream decodes and all "valid" attrs read up to the
+-			// invalid part will be populated in truncatedData
+-			_ = json.Unmarshal(rawData[:maxDataSize], &truncatedData)
+-
++			truncatedData := truncateLogData(rawData, maxDataSize)
+ 			truncatedData["__pb_truncated__"] = true
+ 
+ 			rawData, err = truncatedData.MarshalJSON()
