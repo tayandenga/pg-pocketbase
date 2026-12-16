@@ -12,15 +12,15 @@ import (
 func checkGeoDistance(t *testing.T, app core.App) {
 	t.Helper()
 	c := core.NewBaseCollection("places")
-	c.Fields.Add(&core.GeoPointField{Name: "point"})
+	c.Fields.Add(&core.GeoPointField{Name: "point"}, &core.TextField{Name: "x"})
 	if err := app.Save(c); err != nil {
 		t.Fatal(err)
 	}
 	for _, sql := range []string{
 		`ALTER TABLE places ALTER point DROP NOT NULL`,
-		`INSERT INTO places (id, point) VALUES
-			('near','{"lon":21.1,"lat":52.3}'), ('far','{"lon":-2.5,"lat":40.0}'),
-			('same','{"lon":21,"lat":52.2}'), ('empty','{}'), ('missing', NULL)`,
+		`INSERT INTO places (id, point, x) VALUES
+			('near','{"lon":21.1,"lat":52.3}', '2'), ('far','{"lon":-2.5,"lat":40.0}', 'NaN'),
+			('same','{"lon":21,"lat":52.2}', '0'), ('empty','{}', 'Infinity'), ('missing', NULL, '-Infinity')`,
 	} {
 		if _, err := app.DB().NewQuery(sql).Execute(); err != nil {
 			t.Fatal(err)
@@ -44,6 +44,12 @@ func checkGeoDistance(t *testing.T, app core.App) {
 	check(distance+" < 50", distance+",id", "same", "near")
 	check(distance+" != null", "-"+distance, "far", "near", "same")
 	check(distance+" = null", "id", "empty", "missing")
+	const textDistance = "geoDistance(x, 10, 0, 10)"
+	check(textDistance+" < 1", "id", "same")
+	check("", textDistance+",id", "same", "near", "empty", "far", "missing")
+	for _, expr := range []string{textDistance, "geoDistance(0, x, 0, 10)", "geoDistance(0, 10, x, 10)", "geoDistance(0, 10, 0, x)"} {
+		check(expr+" = null", "id", "empty", "far", "missing")
+	}
 	check("geoDistance(0, 8, 0, 8) = 0 && id = 'near'", "id", "near")
 	check("geoDistance(null, 8, 0, 8) = null && id = 'near'", "id", "near")
 	for _, p := range []struct {

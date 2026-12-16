@@ -161,10 +161,18 @@ var functionShims = []schemaItem{
 		lon_b double precision;
 		lat_b double precision;
 	BEGIN
-		lon_a := radians($1::double precision);
-		lat_a := radians($2::double precision);
-		lon_b := radians($3::double precision);
-		lat_b := radians($4::double precision);
+		lon_a := $1::double precision;
+		lat_a := $2::double precision;
+		lon_b := $3::double precision;
+		lat_b := $4::double precision;
+		-- PostgreSQL orders NaN above positive infinity.
+		IF GREATEST(abs(lon_a), abs(lat_a), abs(lon_b), abs(lat_b)) >= 'Infinity'::double precision THEN
+			RETURN NULL;
+		END IF;
+		lon_a := radians(lon_a);
+		lat_a := radians(lat_a);
+		lon_b := radians(lon_b);
+		lat_b := radians(lat_b);
 		RETURN 6371 * acos(LEAST(1, GREATEST(-1,
 			cos(lat_a) * cos(lat_b) * cos(lon_b - lon_a) + sin(lat_a) * sin(lat_b))));
 	EXCEPTION WHEN data_exception THEN
