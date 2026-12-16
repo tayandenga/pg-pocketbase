@@ -9,6 +9,8 @@ import (
 	"github.com/pocketbase/dbx"
 )
 
+const jsonColumnType = "JSON"
+
 type viewInfo struct {
 	Name string `db:"name"`
 	SQL  string `db:"sql"`

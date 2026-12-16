@@ -1,0 +1,11 @@
+--- upstream/core/field_file.go
++++ pocketbase/core/field_file.go
+@@ -192,7 +192,7 @@
+ // ColumnType implements [Field.ColumnType] interface method.
+ func (f *FileField) ColumnType(app App) string {
+ 	if f.IsMultiple() {
+-		return "JSON DEFAULT '[]' NOT NULL"
++		return jsonColumnType + " DEFAULT '[]' NOT NULL"
+ 	}
+ 
+ 	return "TEXT DEFAULT '' NOT NULL"

@@ -1,0 +1,11 @@
+--- upstream/core/field_geo_point.go
++++ pocketbase/core/field_geo_point.go
+@@ -107,7 +107,7 @@
+ 
+ // ColumnType implements [Field.ColumnType] interface method.
+ func (f *GeoPointField) ColumnType(app App) string {
+-	return `JSON DEFAULT '{"lon":0,"lat":0}' NOT NULL`
++	return jsonColumnType + ` DEFAULT '{"lon":0,"lat":0}' NOT NULL`
+ }
+ 
+ // PrepareValue implements [Field.PrepareValue] interface method.

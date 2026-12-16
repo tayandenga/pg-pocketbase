@@ -20,14 +20,14 @@ func initCollectionsSQL() string {
 			[[system]]     BOOLEAN DEFAULT FALSE NOT NULL,
 			[[type]]       TEXT DEFAULT 'base' NOT NULL,
 			[[name]]       TEXT UNIQUE NOT NULL,
-			[[fields]]     JSON DEFAULT '[]' NOT NULL,
-			[[indexes]]    JSON DEFAULT '[]' NOT NULL,
+			[[fields]]     JSONB DEFAULT '[]' NOT NULL,
+			[[indexes]]    JSONB DEFAULT '[]' NOT NULL,
 			[[listRule]]   TEXT DEFAULT NULL,
 			[[viewRule]]   TEXT DEFAULT NULL,
 			[[createRule]] TEXT DEFAULT NULL,
 			[[updateRule]] TEXT DEFAULT NULL,
 			[[deleteRule]] TEXT DEFAULT NULL,
-			[[options]]    JSON DEFAULT '{}' NOT NULL,
+			[[options]]    JSONB DEFAULT '{}' NOT NULL,
 			[[created]]    TEXT DEFAULT (to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MSZ')) NOT NULL,
 			[[updated]]    TEXT DEFAULT (to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MSZ')) NOT NULL
 		);

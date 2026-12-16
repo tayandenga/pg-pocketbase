@@ -4,6 +4,8 @@ package core
 
 import "fmt"
 
+const jsonColumnType = "JSONB"
+
 type viewInfo struct {
 	Name string `db:"name"`
 	SQL  string `db:"sql"`
@@ -35,10 +37,10 @@ func singleToMultipleSQL(table, column, oldColumn string) string {
 	return fmt.Sprintf(
 		`UPDATE {{%s}} SET [[%s]] = (
 			CASE
-				WHEN COALESCE([[%s]]::text, '') = '' THEN '[]'::json
-				WHEN NOT json_valid([[%s]]::text) THEN json_build_array([[%s]])
-				WHEN json_typeof([[%s]]::text::json) = 'array' THEN [[%s]]::text::json
-				ELSE json_build_array([[%s]])
+				WHEN COALESCE([[%s]]::text, '') = '' THEN '[]'::jsonb
+				WHEN NOT json_valid([[%s]]::text) THEN jsonb_build_array([[%s]])
+				WHEN jsonb_typeof([[%s]]::text::jsonb) = 'array' THEN [[%s]]::text::jsonb
+				ELSE jsonb_build_array([[%s]])
 			END
 		)`,
 		table,
@@ -63,8 +65,8 @@ func multipleToSingleSQL(table, column, oldColumn string) string {
 			CASE
 				WHEN COALESCE([[%s]]::text, '[]') = '[]' THEN ''
 				WHEN NOT json_valid([[%s]]::text) THEN [[%s]]::text
-				WHEN json_typeof([[%s]]::text::json) = 'array'
-					THEN COALESCE(([[%s]]::text::json) ->> -1, '')
+				WHEN jsonb_typeof([[%s]]::text::jsonb) = 'array'
+					THEN COALESCE(([[%s]]::text::jsonb) ->> -1, '')
 				ELSE [[%s]]::text
 			END
 		)`,

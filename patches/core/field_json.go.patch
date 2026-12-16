@@ -1,0 +1,11 @@
+--- upstream/core/field_json.go
++++ pocketbase/core/field_json.go
+@@ -114,7 +114,7 @@
+ 
+ // ColumnType implements [Field.ColumnType] interface method.
+ func (f *JSONField) ColumnType(app App) string {
+-	return "JSON DEFAULT NULL"
++	return jsonColumnType + " DEFAULT NULL"
+ }
+ 
+ // PrepareValue implements [Field.PrepareValue] interface method.

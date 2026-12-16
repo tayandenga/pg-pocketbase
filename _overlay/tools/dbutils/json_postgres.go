@@ -40,7 +40,7 @@ func JSONEachByPlaceholder(placeholder string) string {
 // JsonArrayExistsStr checks whether a JSON string array contains a string element
 // using PostgreSQL's ? operator.
 func JsonArrayExistsStr(column string, strValue string) dbx.Expression {
-	return dbx.NewExp(fmt.Sprintf("[[%s]] ? {:value}::text", column), dbx.Params{
+	return dbx.NewExp(fmt.Sprintf("[[%s]]::jsonb ? {:value}::text", column), dbx.Params{
 		"value": strValue,
 	})
 }

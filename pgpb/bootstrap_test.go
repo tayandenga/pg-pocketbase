@@ -142,37 +142,16 @@ func TestBootstrapFunctions(t *testing.T) {
 		}
 	})
 
-	t.Run("json = json and SELECT DISTINCT", func(t *testing.T) {
-		// PB generates SELECT DISTINCT on tables with JSON columns.
-		// PostgreSQL needs an equality operator + hash class for DISTINCT.
-		testDB.Exec(`CREATE TABLE IF NOT EXISTS _test_jsonsel (
-			id TEXT PRIMARY KEY,
-			data JSON DEFAULT '{}',
-			tags JSON DEFAULT '[]'
-		)`)
-		testDB.Exec(`INSERT INTO _test_jsonsel VALUES ('a', '{"x":1}', '["t1"]') ON CONFLICT DO NOTHING`)
-		testDB.Exec(`INSERT INTO _test_jsonsel VALUES ('b', '{"x":2}', '["t2"]') ON CONFLICT DO NOTHING`)
-
+	t.Run("jsonb equality and SELECT DISTINCT", func(t *testing.T) {
 		var count int
-		err := testDB.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT * FROM _test_jsonsel) sub`).Scan(&count)
-		if err != nil {
-			t.Fatalf("SELECT DISTINCT on table with json columns failed: %v", err)
+		err := testDB.QueryRow(`SELECT count(*) FROM (
+			SELECT DISTINCT data FROM (VALUES
+				('{"a":1}'::jsonb), ('{"a": 1}'::jsonb), ('{"a":2}'::jsonb)
+			) AS records(data)
+		) AS deduplicated`).Scan(&count)
+		if err != nil || count != 2 {
+			t.Fatalf("distinct jsonb values = %d, want 2: %v", count, err)
 		}
-		if count != 2 {
-			t.Errorf("expected 2 distinct rows, got %d", count)
-		}
-
-		// json = json direct comparison
-		var matches bool
-		err = testDB.QueryRow(`SELECT '{"a":1}'::json = '{"a":1}'::json`).Scan(&matches)
-		if err != nil {
-			t.Fatalf("json = json failed: %v", err)
-		}
-		if !matches {
-			t.Error("identical json values should be equal")
-		}
-
-		testDB.Exec(`DROP TABLE IF EXISTS _test_jsonsel`)
 	})
 
 	t.Run("text = json equality operator", func(t *testing.T) {
@@ -260,7 +239,7 @@ func TestBootstrapFunctions(t *testing.T) {
 			t.Errorf("expected %q, got %q", `"GET"`, result)
 		}
 
-		// JSON type overload (the _logs.data column is JSON, not JSONB)
+		// JSON type overload for legacy columns
 		err = testDB.QueryRow(`SELECT JSON_EXTRACT('{"method": "POST"}'::json, '$.method')::text`).Scan(&result)
 		if err != nil {
 			t.Fatalf("JSON_EXTRACT() json type overload failed: %v", err)

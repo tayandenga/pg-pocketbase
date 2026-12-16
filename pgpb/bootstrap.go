@@ -17,47 +17,8 @@ var functionShims = []schemaItem{
 		apply:   execAll(`CREATE EXTENSION IF NOT EXISTS "pgcrypto"`),
 	},
 
-	// Equality operator + hash operator class for json type.
-	// PostgreSQL has no native json = json operator, which breaks SELECT DISTINCT
-	// on any table with JSON columns (PocketBase's json field type).
-	// DISTINCT requires both an equality operator and a hash function.
-	functionItem("pgpb_json_eq(json, json)", `CREATE OR REPLACE FUNCTION pgpb_json_eq(a json, b json) RETURNS boolean AS $fn$
-	SELECT a::text = b::text
-	$fn$ LANGUAGE SQL IMMUTABLE STRICT`),
-
-	{
-		name:    "operator =(json, json)",
-		present: exists(`SELECT to_regoperator('=(json,json)') IS NOT NULL`),
-		apply: execAll(`DO $$ BEGIN
-		CREATE OPERATOR = (
-			LEFTARG = json,
-			RIGHTARG = json,
-			FUNCTION = pgpb_json_eq,
-			COMMUTATOR = =
-		);
-	EXCEPTION WHEN duplicate_function THEN NULL;
-	END $$`),
-	},
-
-	functionItem("pgpb_json_hash(json)", `CREATE OR REPLACE FUNCTION pgpb_json_hash(j json) RETURNS integer AS $fn$
-	SELECT hashtext(j::text)
-	$fn$ LANGUAGE SQL IMMUTABLE STRICT`),
-
-	{
-		name:    "operator class pgpb_json_ops",
-		present: exists(`SELECT EXISTS (SELECT 1 FROM pg_opclass WHERE opcname = 'pgpb_json_ops')`),
-		apply: execAll(`DO $$ BEGIN
-		CREATE OPERATOR CLASS pgpb_json_ops DEFAULT FOR TYPE json USING hash AS
-			OPERATOR 1 = (json, json),
-			FUNCTION 1 pgpb_json_hash(json);
-	EXCEPTION WHEN duplicate_object THEN NULL;
-	END $$`),
-	},
-
-	// Equality operator for (text, json) — PocketBase stores some relation fields
-	// as JSON type. When PB generates JOINs like "roles.id = users.role",
-	// PostgreSQL has no = operator for (text, json). This operator extracts the
-	// JSON scalar as unquoted text for comparison.
+	// A relation projected by a view can be a JSON scalar. Compare it
+	// with a text id in either order, on new and legacy columns.
 	functionItem("pgpb_text_eq_json(text, json)", `CREATE OR REPLACE FUNCTION pgpb_text_eq_json(a text, b json) RETURNS boolean AS $fn$
 	BEGIN
 		RETURN a = (b #>> '{}');
@@ -74,33 +35,17 @@ var functionShims = []schemaItem{
 	END;
 	$fn$ LANGUAGE plpgsql IMMUTABLE`),
 
-	{
-		name:    "operator =(text, json)",
-		present: exists(`SELECT to_regoperator('=(text,json)') IS NOT NULL`),
-		apply: execAll(`DO $$ BEGIN
-		CREATE OPERATOR = (
-			LEFTARG = text,
-			RIGHTARG = json,
-			FUNCTION = pgpb_text_eq_json,
-			COMMUTATOR = =
-		);
-	EXCEPTION WHEN duplicate_function THEN NULL;
-	END $$`),
-	},
+	scalarEquality("text", "json", "pgpb_text_eq_json"),
+	scalarEquality("json", "text", "pgpb_json_eq_text"),
 
-	{
-		name:    "operator =(json, text)",
-		present: exists(`SELECT to_regoperator('=(json,text)') IS NOT NULL`),
-		apply: execAll(`DO $$ BEGIN
-		CREATE OPERATOR = (
-			LEFTARG = json,
-			RIGHTARG = text,
-			FUNCTION = pgpb_json_eq_text,
-			COMMUTATOR = =
-		);
-	EXCEPTION WHEN duplicate_function THEN NULL;
-	END $$`),
-	},
+	functionItem("pgpb_text_eq_jsonb(text, jsonb)", `CREATE OR REPLACE FUNCTION pgpb_text_eq_jsonb(a text, b jsonb) RETURNS boolean AS $fn$
+		SELECT a = (b #>> '{}')
+	$fn$ LANGUAGE sql IMMUTABLE STRICT`),
+	functionItem("pgpb_jsonb_eq_text(jsonb, text)", `CREATE OR REPLACE FUNCTION pgpb_jsonb_eq_text(a jsonb, b text) RETURNS boolean AS $fn$
+		SELECT (a #>> '{}') = b
+	$fn$ LANGUAGE sql IMMUTABLE STRICT`),
+	scalarEquality("text", "jsonb", "pgpb_text_eq_jsonb"),
+	scalarEquality("jsonb", "text", "pgpb_jsonb_eq_text"),
 
 	// Case-insensitive collation (SQLite NOCASE equivalent)
 	{
@@ -173,10 +118,10 @@ var functionShims = []schemaItem{
 	absentFunctionItem(`"JSON_EXTRACT"(jsonb, text)`),
 	absentFunctionItem(`"JSON_EXTRACT"(text, text)`),
 
-	// json_extract(jsonb, text) -> text (SQLite JSON_EXTRACT compatibility)
+	// json_extract(jsonb, text) -> jsonb (SQLite JSON_EXTRACT compatibility)
 	// PocketBase's SimpleFieldResolver hardcodes JSON_EXTRACT() for data.* filters
 	// (e.g., log queries with data.status = 200). This shim translates to PostgreSQL's
-	// jsonb path extraction, returning text to match SQLite's behavior.
+	// jsonb path extraction, preserving the JSON type for comparisons.
 	functionItem("json_extract(jsonb, text)", `CREATE OR REPLACE FUNCTION json_extract(p_input jsonb, p_path text) RETURNS jsonb AS $fn$
 	DECLARE
 		pg_path text[];
@@ -189,7 +134,7 @@ var functionShims = []schemaItem{
 	END;
 	$fn$ LANGUAGE plpgsql IMMUTABLE`),
 
-	// json_extract(json, text) -> jsonb (overload for JSON-typed columns like _logs.data)
+	// json_extract(json, text) -> jsonb for legacy columns
 	functionItem("json_extract(json, text)", `CREATE OR REPLACE FUNCTION json_extract(p_input json, p_path text) RETURNS jsonb AS $fn$
 	BEGIN
 		RETURN json_extract(p_input::jsonb, p_path);
@@ -259,6 +204,17 @@ var functionShims = []schemaItem{
 		RETURN NULL;
 	END;
 	$fn$ LANGUAGE plpgsql STABLE SET timezone = 'UTC'`),
+}
+
+func scalarEquality(left, right, function string) schemaItem {
+	signature := fmt.Sprintf("=(%s,%s)", left, right)
+	return schemaItem{
+		name:    "operator " + signature,
+		present: exists(`SELECT to_regoperator($1) IS NOT NULL`, signature),
+		apply: execAll(fmt.Sprintf(`CREATE OPERATOR = (
+			LEFTARG = %s, RIGHTARG = %s, FUNCTION = %s, COMMUTATOR = =
+		)`, left, right, function)),
+	}
 }
 
 // BootstrapFunctions creates all PostgreSQL function shims required by PocketBase.

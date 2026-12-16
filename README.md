@@ -42,7 +42,13 @@ go build -tags "postgres,no_default_driver" -o myapp .
 POSTGRES_URL="postgres://user:pass@localhost:5432?sslmode=disable" ./myapp serve
 ```
 
-Two databases are auto-created on first run: `pb_data` (main) and `pb_auxiliary` (logs).
+PocketBase uses `pb_data` (main) and `pb_auxiliary` (logs). With `CREATEDB` the application can create them on first start. On managed PostgreSQL such as Amazon RDS, pre-create both databases with the application role as owner and allow the trusted `pgcrypto` extension. Bootstrap and migrations work with `NOSUPERUSER NOCREATEDB NOCREATEROLE`.
+
+### JSON storage and upgrades
+
+New PostgreSQL columns for JSON, multi-value fields, geo points, collection metadata and log data use `jsonb`. PostgreSQL supplies equality and hashing for `SELECT DISTINCT`. Object key order and whitespace can change, and duplicate keys retain their last value.
+
+Databases from `v0.40.6-pg.5` with the default `pgpb_json_ops` hash class keep their existing `json` columns and dependent views. New fields use `jsonb`. If the class is absent, including after a restore to a managed server, a system migration converts PocketBase JSON columns in each affected database. It strips NUL escapes from old log data. Allow time and disk space for table rewrites under exclusive locks. Before such a restore, check that record data can be cast to `jsonb` and recreate any views depending on converted columns after the migration.
 
 ## Using it from an application
 

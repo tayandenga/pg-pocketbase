@@ -1,0 +1,11 @@
+--- upstream/core/field_select.go
++++ pocketbase/core/field_select.go
+@@ -142,7 +142,7 @@
+ // ColumnType implements [Field.ColumnType] interface method.
+ func (f *SelectField) ColumnType(app App) string {
+ 	if f.IsMultiple() {
+-		return "JSON DEFAULT '[]' NOT NULL"
++		return jsonColumnType + " DEFAULT '[]' NOT NULL"
+ 	}
+ 
+ 	return "TEXT DEFAULT '' NOT NULL"

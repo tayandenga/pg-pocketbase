@@ -8,7 +8,7 @@ func auxInitLogsSQL() string {
 			[[id]]      TEXT PRIMARY KEY DEFAULT ('r'||lower(hex(randomblob(7)))) NOT NULL,
 			[[level]]   INTEGER DEFAULT 0 NOT NULL,
 			[[message]] TEXT DEFAULT '' NOT NULL,
-			[[data]]    JSON DEFAULT '{}' NOT NULL,
+			[[data]]    JSONB DEFAULT '{}' NOT NULL,
 			[[created]] TEXT DEFAULT (to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MSZ')) NOT NULL
 		);
 
