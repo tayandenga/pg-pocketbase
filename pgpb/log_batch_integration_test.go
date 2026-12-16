@@ -19,8 +19,9 @@ import (
 
 func newLogTestApp(t *testing.T) *pocketbase.PocketBase {
 	t.Helper()
-	dbs := newSettingsTestDBs(t, "pgpb_logs")
-	app := NewWithPostgres(dbs.pgURL, WithDataDBName(dbs.data), WithAuxDBName(dbs.aux),
+	data, aux := "pgpb_logs_"+randomSuffix(), "pgpb_logs_aux_"+randomSuffix()
+	u := restrictedDatabases(t, data, aux)
+	app := NewWithPostgres(u.String(), WithDataDBName(data), WithAuxDBName(aux),
 		WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir()}))
 	t.Cleanup(func() { shutdownTestApp(app) })
 	if err := app.Bootstrap(); err != nil {
