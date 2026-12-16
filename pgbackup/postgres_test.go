@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/tools/security"
 	"github.com/tayandenga/pg-pocketbase/pgpb"
@@ -59,7 +60,7 @@ func checkPG(t *testing.T, o Options, create bool) string {
 		t.Fatal("unexpected role privileges")
 	}
 	if create {
-		seed(t, app)
+		seed(t, app, true)
 	}
 	check(t, app.DB().NewQuery(`SELECT count(*)=10 FROM information_schema.columns WHERE table_schema=current_schema() AND (
 		(table_name='_params' AND column_name='value' AND data_type='text') OR
@@ -74,6 +75,73 @@ func checkPG(t *testing.T, o Options, create bool) string {
 		t.Fatal("incorrect log schema")
 	}
 	return verify(t, app, true, o.IncludeLogs)
+}
+
+func execTarget(t *testing.T, o Options, aux bool, statements ...string) {
+	t.Helper()
+	tx, closeDB, err := o.postgres(t.Context(), aux, false)
+	check(t, err)
+	defer closeDB()
+	for _, stmt := range statements {
+		_, err = tx.ExecContext(t.Context(), stmt)
+		check(t, err)
+	}
+	check(t, tx.Commit())
+}
+
+func checkUnrelatedTable(t *testing.T, file string, dst Options, table string, aux bool) {
+	t.Helper()
+	execTarget(t, dst, aux, "CREATE TABLE "+table+" (marker TEXT)", "INSERT INTO "+table+" VALUES ('keep')")
+	for _, force := range []bool{false, true} {
+		dst.Force = force
+		err := Import(t.Context(), file, dst)
+		if err == nil || !force && !errors.Is(err, ErrNotEmpty) || force && !strings.Contains(err.Error(), "refusing to replace") {
+			t.Fatalf("unexpected result for %s with force=%t: %v", table, force, err)
+		}
+		tx, closeDB, err := dst.postgres(t.Context(), aux, true)
+		check(t, err)
+		var marker string
+		err = tx.QueryRow("SELECT marker FROM " + table).Scan(&marker)
+		closeDB()
+		check(t, err)
+		if marker != "keep" {
+			t.Fatalf("unrelated %s was changed", table)
+		}
+	}
+}
+
+func checkPartialIndex(t *testing.T, dst Options) {
+	t.Helper()
+	tx, closeDB, err := dst.postgres(t.Context(), false, false)
+	check(t, err)
+	defer closeDB()
+	_, err = tx.Exec(`INSERT INTO articles (title) VALUES (';'), (';')`)
+	check(t, err)
+	_, err = tx.Exec(`INSERT INTO articles (title) VALUES ('first')`)
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "23505" || pg.ConstraintName != "idx_articles_title" {
+		t.Fatalf("expected partial uniqueness violation: %v", err)
+	}
+}
+
+func checkFailedExports(t *testing.T, src Options) {
+	t.Helper()
+	output := filepath.Join(t.TempDir(), "backup.zip")
+	check(t, os.WriteFile(output, []byte("original"), 0600))
+	for _, test := range []struct{ update, want string }{
+		{"amount=1.2345678901234567890123456789", "without loss"},
+		{`amount=123.125, tiny='{"overflow":true}'`, "MaxSize"},
+	} {
+		execTarget(t, src, false, "UPDATE articles SET "+test.update+" WHERE title='first'")
+		if err := Export(t.Context(), output, src); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("expected %q, got %v", test.want, err)
+		}
+		data, err := os.ReadFile(output)
+		check(t, err)
+		if string(data) != "original" {
+			t.Fatal("published a lossy archive")
+		}
+	}
 }
 
 // Build a standalone test binary with no overlay replace directive, so
@@ -113,6 +181,16 @@ func TestPortableBackups(t *testing.T) {
 		sqlite(t, dir, digest, o.IncludeLogs)
 		return file
 	}
+	t.Run("oversized field", func(t *testing.T) {
+		field := strings.Repeat("x", 64)
+		t.Setenv("BACKUP_TEST_LONG_FIELD", field)
+		dir := t.TempDir()
+		sqlite(t, dir, "", false)
+		err := Import(ctx, filepath.Join(dir, "backups", "native.zip"), newTarget(t))
+		if err == nil || !strings.Contains(err.Error(), field) || !strings.Contains(err.Error(), "max_identifier_length") {
+			t.Fatalf("expected explicit field length error, got %v", err)
+		}
+	})
 	t.Run("PostgreSQL to SQLite and PostgreSQL", func(t *testing.T) {
 		t.Setenv(encryptionEnv, security.RandomString(32))
 		src, dst := newTarget(t), newTarget(t)
@@ -138,6 +216,7 @@ func TestPortableBackups(t *testing.T) {
 		src.IncludeLogs = false
 		src.AuxDB = "unused"
 		export(t, src, sum)
+		checkFailedExports(t, src)
 	})
 	t.Run("SQLite to PostgreSQL and SQLite", func(t *testing.T) {
 		dir := t.TempDir()
@@ -145,8 +224,21 @@ func TestPortableBackups(t *testing.T) {
 		sum, err := os.ReadFile(filepath.Join(dir, "digest"))
 		check(t, err)
 		file := filepath.Join(dir, "backups", "native.zip")
+		for _, table := range []string{"_migrations", "_logs"} {
+			t.Run("unrelated "+table, func(t *testing.T) {
+				checkUnrelatedTable(t, file, newTarget(t), table, table == "_logs")
+			})
+		}
 		dst := newTarget(t)
 		old := checkPG(t, dst, true)
+		for _, table := range []string{"_migrations", "_params", "_collections", "_logs"} {
+			t.Run("collision with "+table, func(t *testing.T) {
+				aux := table == "_logs"
+				execTarget(t, dst, aux, "ALTER TABLE "+table+" RENAME TO previous")
+				defer execTarget(t, dst, aux, "DROP TABLE "+table, "ALTER TABLE previous RENAME TO "+table)
+				checkUnrelatedTable(t, file, dst, table, aux)
+			})
+		}
 		if err := Import(ctx, file, dst); !errors.Is(err, ErrNotEmpty) {
 			t.Fatalf("expected non-empty refusal: %v", err)
 		}
@@ -154,6 +246,25 @@ func TestPortableBackups(t *testing.T) {
 			t.Fatal("refusal changed existing data")
 		}
 		dst.Force = true
+		t.Run("unrelated migration history", func(t *testing.T) {
+			execTarget(t, dst, false, "ALTER TABLE _migrations RENAME TO previous",
+				"CREATE TABLE _migrations (LIKE previous INCLUDING ALL)", "INSERT INTO _migrations VALUES ('other',1)")
+			defer execTarget(t, dst, false, "DROP TABLE _migrations", "ALTER TABLE previous RENAME TO _migrations")
+			if err := Import(t.Context(), file, dst); err == nil || !strings.Contains(err.Error(), "refusing to replace _migrations") {
+				t.Fatalf("unexpected migration check: %v", err)
+			}
+		})
+		execTarget(t, dst, false, "ALTER INDEX idx_articles_title RENAME TO previous_title",
+			"CREATE TABLE independent (title TEXT)", "CREATE INDEX idx_articles_title ON independent (title)")
+		err = Import(ctx, file, dst)
+		var collision *pgconn.PgError
+		if !errors.As(err, &collision) || collision.Code != "42P07" || !strings.Contains(err.Error(), "idx_articles_title") {
+			t.Fatalf("index collision did not abort restore: %v", err)
+		}
+		execTarget(t, dst, false, "DROP TABLE independent", "ALTER INDEX previous_title RENAME TO idx_articles_title")
+		if checkPG(t, dst, false) != old {
+			t.Fatal("index collision changed target")
+		}
 		// Fail after dropping and recreating tables. The old data and logs
 		// must still be usable after both transactions roll back.
 		broken := t.TempDir()
@@ -180,6 +291,16 @@ func TestPortableBackups(t *testing.T) {
 		explicit.AuxURL = u.String()
 		explicit.URL = ""
 		check(t, Import(ctx, file, explicit))
+		checkPartialIndex(t, dst)
+		logs, closeDB, err := dst.postgres(ctx, true, true)
+		check(t, err)
+		var message string
+		err = logs.QueryRow(`SELECT message FROM _logs WHERE id='long12345678901'`).Scan(&message)
+		closeDB()
+		check(t, err)
+		if message != longMessage() {
+			t.Fatal("long log message changed")
+		}
 		if checkPG(t, dst, false) != string(sum) {
 			t.Fatal("SQLite import changed values")
 		}

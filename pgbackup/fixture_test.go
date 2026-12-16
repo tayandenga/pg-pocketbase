@@ -16,6 +16,8 @@ import (
 const (
 	testPassword  = "sample password for backups"
 	testJSON      = `{"rank":2,"note":"x"}`
+	exactNumber   = "123456789012345678901234567890"
+	tinyJSON      = `{"n":1e-9}`
 	testDate      = "2024-06-07 08:09:10.123Z"
 	logID         = "log123456789012"
 	encryptionEnv = "BACKUP_TEST_ENCRYPTION"
@@ -34,7 +36,7 @@ func stopApp(app core.App) {
 }
 
 // This fixture is also compiled against the unmodified upstream module.
-func seed(t *testing.T, app core.App) {
+func seed(t *testing.T, app core.App, postgres bool) {
 	settings, err := app.Settings().Clone()
 	check(t, err)
 	settings.Meta.AppName = "Portable records"
@@ -79,8 +81,10 @@ func seed(t *testing.T, app core.App) {
 		&core.RelationField{Name: "labels", CollectionId: tags.Id, MaxSelect: 2},
 		&core.FileField{Name: "cover", MaxSelect: 1}, &core.FileField{Name: "photos", MaxSelect: 2},
 		&core.JSONField{Name: "details", MaxSize: int64(len(testJSON))}, &core.GeoPointField{Name: "point"},
+		&core.JSONField{Name: "precise"}, &core.JSONField{Name: "tiny", MaxSize: 10},
 	)
-	col.AddIndex("idx_articles_title", true, "title", "title != ''")
+	col.AddIndex("idx_articles_title", true, "title", "title != ';'")
+	col.Indexes[0] = strings.Replace(col.Indexes[0], "INDEX ", "INDEX IF NOT EXISTS ", 1)
 	col.AddIndex("idx_articles_date", false, `"startDate" DESC, amount`, "")
 	check(t, app.Save(col))
 
@@ -104,8 +108,17 @@ func seed(t *testing.T, app core.App) {
 	r.Set("cover", file("cover"))
 	r.Set("photos", []*filesystem.File{file("a"), file("b")})
 	r.Set("details", testJSON)
+	r.Set("tiny", tinyJSON)
+	if postgres {
+		r.Set("precise", exactNumber)
+	}
 	r.Set("point", types.GeoPoint{Lat: 10, Lon: 20})
 	check(t, app.Save(r))
+	if !postgres {
+		// Avoid numeric affinity when preparing the SQLite source fixture.
+		_, err := app.DB().NewQuery(`UPDATE articles SET precise=CAST('` + exactNumber + `' AS BLOB) WHERE title='first'`).Execute()
+		check(t, err)
+	}
 	other := core.NewRecord(col)
 	other.Set("title", "second")
 	other.Set("amount", -2)
@@ -113,10 +126,36 @@ func seed(t *testing.T, app core.App) {
 	view := core.NewViewCollection("headlines")
 	view.ViewQuery = `SELECT id,title FROM articles WHERE published = TRUE`
 	check(t, app.Save(view))
+	ranked := core.NewViewCollection("ranked")
+	alias := "displayName"
+	if postgres {
+		alias = `"displayName"`
+	}
+	ranked.ViewQuery = `SELECT (ROW_NUMBER() OVER (ORDER BY title)) AS id, title AS ` + alias + ` FROM articles WHERE title != ';'`
+	check(t, app.Save(ranked))
+	dependent := core.NewViewCollection("dependent")
+	dependent.ViewQuery = `SELECT id, "displayName" FROM ranked`
+	check(t, app.Save(dependent))
+	// Exercise out-of-order dependencies in both conversion directions.
+	_, err = app.DB().NewQuery(`UPDATE _collections SET created='2000-01-01 00:00:00.000Z' WHERE name='dependent'`).Execute()
+	check(t, err)
 
 	log := &core.Log{Message: "ready", Level: 4, Created: types.NowDateTime(), Data: types.JSONMap[any]{"attr": "ok", "literal": `\u0000`}}
 	log.Id = logID
 	check(t, app.AuxSave(log))
+	if !postgres {
+		long := &core.Log{Message: longMessage(), Level: 4, Created: types.NowDateTime()}
+		long.Id = "long12345678901"
+		check(t, app.AuxSave(long))
+	}
+}
+
+func longMessage() string {
+	var message strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&message, "%x", sha256.Sum256([]byte{byte(i)}))
+	}
+	return message.String()
 }
 
 // Include generated and hidden values in a digest passed between processes.
@@ -190,11 +229,32 @@ func verify(t *testing.T, app core.App, postgres, logs bool) string {
 	if details != testJSON && details != `{"note":"x","rank":2}` {
 		t.Fatalf("JSON mismatch %s", details)
 	}
+	if got := r.GetRaw("precise").(types.JSONRaw).String(); got != exactNumber {
+		t.Fatalf("numeric JSON scalar changed to %s", got)
+	}
+	if got := r.GetRaw("tiny").(types.JSONRaw).String(); !postgres && got != tinyJSON {
+		t.Fatalf("unexpected JSON number representation %s", got)
+	}
 	check(t, app.Validate(r))
 	view, err := app.FindAllRecords("headlines")
 	check(t, err)
 	if len(view) != 1 || view[0].Id != r.Id || view[0].GetString("title") != "first" {
 		t.Fatal("view mismatch")
+	}
+	for _, name := range []string{"ranked", "dependent"} {
+		list, err := app.FindAllRecords(name)
+		check(t, err)
+		if len(list) != 2 {
+			t.Fatalf("incorrect row count in %s", name)
+		}
+		for _, row := range list {
+			found, err := app.FindRecordById(name, row.Id)
+			check(t, err)
+			want := map[string]string{"1": "first", "2": "second"}[row.Id]
+			if want == "" || found.GetString("displayName") != want || row.GetString("displayName") != want {
+				t.Fatalf("incorrect %s projection for %q", name, row.Id)
+			}
+		}
 	}
 
 	fsys, err := app.NewFilesystem()

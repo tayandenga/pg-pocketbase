@@ -9,8 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/iotest"
+
+	"github.com/pocketbase/pocketbase/tools/filesystem"
+	"github.com/pocketbase/pocketbase/tools/filesystem/blob"
 )
 
 func TestArchiveValidation(t *testing.T) {
@@ -77,26 +83,41 @@ func TestStorageLinksAndAtomicWrite(t *testing.T) {
 }
 
 func TestS3Storage(t *testing.T) {
-	const key = "items/record/file.txt"
-	put := make(chan string, 1)
+	const key = "items/record/file.pdf"
+	const original = "Sample file.pdf"
+	const body = "%PDF-1.7\ncontent"
+	const disposition = `inline; filename="Sample file.pdf"`
+	var mu sync.Mutex
+	var object []byte
+	var headers http.Header
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		if r.Header.Get("Authorization") == "" {
 			t.Error("unsigned request")
 		}
 		switch {
 		case r.URL.Query().Get("list-type") == "2":
-			io.WriteString(w, "<ListBucketResult><Contents><Key>"+key+"</Key><Size>4</Size></Contents></ListBucketResult>")
+			io.WriteString(w, "<ListBucketResult><Contents><Key>"+key+"</Key><Size>"+strconv.Itoa(len(object))+"</Size></Contents></ListBucketResult>")
 		case r.URL.Path != "/files/"+key:
 			t.Errorf("unexpected path %s", r.URL.Path)
 			w.WriteHeader(404)
-		case r.Method == "GET":
-			io.WriteString(w, "body")
+		case r.Method == "HEAD" || r.Method == "GET":
+			for name, values := range headers {
+				if strings.HasPrefix(name, "Content-") || strings.HasPrefix(name, "X-Amz-Meta-") || name == "Cache-Control" {
+					w.Header()[name] = values
+				}
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(object)))
+			if r.Method == "GET" {
+				w.Write(object)
+			}
 		case r.Method == "PUT":
 			b, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Error(err)
 			}
-			put <- string(b)
+			object, headers = b, r.Header.Clone()
 		default:
 			t.Errorf("unexpected method %s", r.Method)
 		}
@@ -104,6 +125,35 @@ func TestS3Storage(t *testing.T) {
 	defer server.Close()
 	opt := Options{S3: &S3Config{Endpoint: server.URL, Region: "region", Bucket: "files", AccessKey: "key", Secret: "secret", ForcePathStyle: true}}
 	dir := t.TempDir()
+	src, err := filesystem.NewLocal(filepath.Join(dir, "storage"))
+	check(t, err)
+	writer, err := src.NewWriter(key, &blob.WriterOptions{ContentType: "application/pdf", ContentDisposition: disposition,
+		CacheControl: "private", ContentLanguage: "en", Metadata: map[string]string{filesystem.MetadataOriginalName: original, "custom": "a/b"}})
+	check(t, err)
+	_, err = io.WriteString(writer, body)
+	check(t, err)
+	check(t, writer.Close())
+	check(t, src.Close())
+	verifyPDF := func(fs *filesystem.System) {
+		t.Helper()
+		defer fs.Close()
+		a, err := fs.Attributes(key)
+		check(t, err)
+		if a.ContentType != "application/pdf" || a.ContentDisposition != disposition || a.Metadata[filesystem.MetadataOriginalName] != original ||
+			a.Metadata["custom"] != "a/b" || a.CacheControl != "private" || a.ContentLanguage != "en" {
+			t.Fatalf("incorrect file metadata: %+v", a)
+		}
+		res := httptest.NewRecorder()
+		check(t, fs.Serve(res, httptest.NewRequest("GET", "/", nil), key, a.Metadata[filesystem.MetadataOriginalName]))
+		if res.Code != http.StatusOK || res.Body.String() != body || res.Header().Get("Content-Type") != "application/pdf" || res.Header().Get("Content-Disposition") != disposition {
+			t.Fatalf("incorrect PDF response: %d %v %q", res.Code, res.Header(), res.Body)
+		}
+	}
+	check(t, opt.restoreStorage(t.Context(), dir))
+	remote, err := opt.S3.open(t.Context())
+	check(t, err)
+	verifyPDF(remote)
+
 	for _, file := range []string{"data.db", "auxiliary.db"} {
 		check(t, os.WriteFile(filepath.Join(dir, file), []byte("db"), 0600))
 	}
@@ -111,14 +161,26 @@ func TestS3Storage(t *testing.T) {
 	check(t, opt.writeArchive(t.Context(), dir, output))
 	dst := t.TempDir()
 	check(t, extract(t.Context(), output, dst, true))
-	check(t, opt.restoreStorage(t.Context(), dst))
-	select {
-	case got := <-put:
-		if got != "body" {
-			t.Fatalf("unexpected object body %q", got)
-		}
-	default:
-		t.Fatal("missing upload")
+	local := Options{StorageDir: t.TempDir()}
+	check(t, local.restoreStorage(t.Context(), dst))
+	restored, err := filesystem.NewLocal(local.StorageDir)
+	check(t, err)
+	verifyPDF(restored)
+}
+
+func TestS3SourceReadError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		t.Errorf("unexpected upload of %d bytes to %s", n, r.URL.Path)
+	}))
+	defer server.Close()
+	cfg := S3Config{Endpoint: server.URL, Region: "region", Bucket: "files", AccessKey: "key", Secret: "secret", ForcePathStyle: true}
+	bucket, err := cfg.open(t.Context())
+	check(t, err)
+	defer bucket.Close()
+	src := io.MultiReader(strings.NewReader(strings.Repeat("x", 1500)), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if err := uploadObject(t.Context(), bucket, "partial", src, nil); err == nil {
+		t.Fatal("ignored source failure")
 	}
 }
 

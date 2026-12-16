@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,11 +23,17 @@ func (c converter) table(name string, cols []column) error {
 }
 
 func (c converter) copyTable(name string, cols []column) error {
+	if err := c.checkIdentifier(name); err != nil {
+		return err
+	}
 	if len(cols) == 0 {
 		return errors.New("no fields")
 	}
 	var names, defs, params []string
 	for i, col := range cols {
+		if err := c.checkIdentifier(col.name); err != nil {
+			return err
+		}
 		q := quote(col.name)
 		names = append(names, q)
 		def := strings.Replace(col.definition, "JSONB ", "JSON ", 1)
@@ -78,7 +86,7 @@ func (c converter) copyTable(name string, cols []column) error {
 			values[i] = v
 		}
 		if name == "_collections" {
-			if err := normalizeCollection(cols, values); err != nil {
+			if err := c.normalizeCollection(cols, values); err != nil {
 				return err
 			}
 		}
@@ -117,13 +125,100 @@ func (c converter) value(table string, col column, v any) (any, error) {
 		if err := json.Compact(&compact, []byte(raw)); err != nil {
 			return nil, err
 		}
-		return compact.String(), nil
+		raw = compact.String()
+		if !c.toPG {
+			if col.maxSize > 0 && int64(len(raw)) > col.maxSize {
+				var err error
+				raw, err = shortenJSONNumbers(raw)
+				if err != nil {
+					return nil, err
+				}
+				if int64(len(raw)) > col.maxSize {
+					return nil, fmt.Errorf("JSON value exceeds MaxSize of %d bytes", col.maxSize)
+				}
+			}
+			// SQLite gives JSON columns numeric affinity. Bind number tokens as
+			// bytes so JSONRaw can read the original digits without coercion.
+			if raw[0] == '-' || raw[0] >= '0' && raw[0] <= '9' {
+				return []byte(raw), nil
+			}
+		}
+		return raw, nil
+	case !c.toPG && strings.HasPrefix(col.definition, "NUMERIC"):
+		return sqliteNumber(fmt.Sprint(v))
 	case c.toPG:
 		if text, ok := v.(string); ok {
 			return strings.ReplaceAll(text, "\x00", ""), nil
 		}
 	}
 	return v, nil
+}
+
+// PostgreSQL NUMERIC arrives as a decimal string. Bind an integer or REAL
+// directly and check the decimal representation pgx will send on reimport.
+func sqliteNumber(raw string) (any, error) {
+	raw = trimFraction(raw)
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return n, nil
+	}
+	n, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || strconv.FormatFloat(n, 'f', -1, 64) != raw {
+		return nil, errors.New("NUMERIC value cannot roundtrip through SQLite without loss")
+	}
+	return n, nil
+}
+
+func trimFraction(s string) string {
+	if strings.Contains(s, ".") {
+		return strings.TrimSuffix(strings.TrimRight(s, "0"), ".")
+	}
+	return s
+}
+
+// jsonb expands exponents. Rewrite only number tokens, preserving strings,
+// object order and every significant digit, even beyond float64 precision.
+func shortenJSONNumbers(raw string) (string, error) {
+	d := json.NewDecoder(strings.NewReader(raw))
+	d.UseNumber()
+	var out strings.Builder
+	last := 0
+	for {
+		token, err := d.Token()
+		if err == io.EOF {
+			out.WriteString(raw[last:])
+			return out.String(), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		n, ok := token.(json.Number)
+		if !ok || strings.ContainsAny(n.String(), "eE") {
+			continue
+		}
+		end := int(d.InputOffset())
+		out.WriteString(raw[last : end-len(n)])
+		last = end
+		plain := trimFraction(n.String())
+		sign := ""
+		if strings.HasPrefix(plain, "-") {
+			sign, plain = "-", plain[1:]
+		}
+		whole, fraction, _ := strings.Cut(plain, ".")
+		digits := strings.TrimLeft(whole+fraction, "0")
+		if digits == "" {
+			out.WriteByte('0')
+			continue
+		}
+		mantissa := strings.TrimRight(digits, "0")
+		exponent := len(digits) - len(mantissa) - len(fraction)
+		short := mantissa + "e" + strconv.Itoa(exponent)
+		out.WriteString(sign)
+		if len(short) < len(plain) {
+			out.WriteString(short)
+		} else {
+			out.WriteString(plain)
+		}
+	}
 }
 
 // Remove real NULs and JSON NUL escapes without disturbing literal

@@ -19,14 +19,34 @@ type source interface {
 }
 
 type converter struct {
-	ctx  context.Context
-	src  source
-	dst  *sql.Tx
-	toPG bool
+	ctx                 context.Context
+	src                 source
+	dst                 *sql.Tx
+	toPG                bool
+	maxIdentifierLength int
 }
 
 type column struct {
 	name, definition string
+	maxSize          int64
+}
+
+func newColumn(name, definition string) column {
+	return column{name: name, definition: definition}
+}
+
+func (c converter) checkIdentifier(name string) error {
+	if c.toPG && len(name) > c.maxIdentifierLength {
+		return fmt.Errorf("identifier %q is %d bytes, exceeds PostgreSQL max_identifier_length of %d bytes", name, len(name), c.maxIdentifierLength)
+	}
+	return nil
+}
+
+func (c converter) systemIndex(name, target string) error {
+	if err := c.checkIdentifier(name); err != nil {
+		return err
+	}
+	return c.exec("CREATE INDEX " + quote(name) + " ON " + target)
 }
 
 func quote(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
@@ -41,40 +61,73 @@ var overlayMigrations = []string{
 	"1640988002_jsonb_postgres.go",
 }
 
-// Only the three metadata tables and the log table lack a collection
-// definition. Keep their defaults in sync with PocketBase's init migrations.
-func (c converter) convert(aux bool) error {
+type tableDefinition struct {
+	name    string
+	columns []column
+}
+
+// Use the same definitions to create tables and to recognize existing
+// PocketBase tables before a forced import.
+func (c converter) systemTables(aux bool) []tableDefinition {
 	now := `(strftime('%Y-%m-%d %H:%M:%fZ'))`
-	hour := `strftime('%Y-%m-%d %H:00:00', created)`
 	applied, value := "INTEGER", "JSON"
 	if c.toPG {
 		now = `(to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MSZ'))`
-		hour = "left(created, 13)"
 		applied, value = "BIGINT", "TEXT"
 	}
-	id := column{"id", `TEXT PRIMARY KEY DEFAULT ('r'||lower(hex(randomblob(7)))) NOT NULL`}
-	created := column{"created", "TEXT DEFAULT " + now + " NOT NULL"}
-	updated := column{"updated", created.definition}
+	id := newColumn("id", `TEXT PRIMARY KEY DEFAULT ('r'||lower(hex(randomblob(7)))) NOT NULL`)
+	created := newColumn("created", "TEXT DEFAULT "+now+" NOT NULL")
+	updated := newColumn("updated", created.definition)
 	if aux {
-		if err := c.table("_logs", []column{
-			id, {"level", "INTEGER DEFAULT 0 NOT NULL"}, {"message", "TEXT DEFAULT '' NOT NULL"},
-			{"data", "JSON DEFAULT '{}' NOT NULL"}, created,
-		}); err != nil {
+		return []tableDefinition{{"_logs", []column{
+			id, newColumn("level", "INTEGER DEFAULT 0 NOT NULL"), newColumn("message", "TEXT DEFAULT '' NOT NULL"),
+			newColumn("data", "JSON DEFAULT '{}' NOT NULL"), created,
+		}}}
+	}
+	return []tableDefinition{
+		{"_migrations", []column{
+			newColumn("file", "VARCHAR(255) PRIMARY KEY NOT NULL"), newColumn("applied", applied+" NOT NULL"),
+		}},
+		{"_params", []column{id, newColumn("value", value+" DEFAULT NULL"), created, updated}},
+		{"_collections", []column{
+			id, newColumn("system", "BOOLEAN DEFAULT FALSE NOT NULL"), newColumn("type", "TEXT DEFAULT 'base' NOT NULL"),
+			newColumn("name", "TEXT UNIQUE NOT NULL"), newColumn("fields", "JSON DEFAULT '[]' NOT NULL"),
+			newColumn("indexes", "JSON DEFAULT '[]' NOT NULL"), newColumn("listRule", "TEXT DEFAULT NULL"),
+			newColumn("viewRule", "TEXT DEFAULT NULL"), newColumn("createRule", "TEXT DEFAULT NULL"),
+			newColumn("updateRule", "TEXT DEFAULT NULL"), newColumn("deleteRule", "TEXT DEFAULT NULL"),
+			newColumn("options", "JSON DEFAULT '{}' NOT NULL"), created, updated,
+		}},
+	}
+}
+
+func (c converter) convert(aux bool) error {
+	if c.toPG {
+		if err := c.dst.QueryRowContext(c.ctx, "SHOW max_identifier_length").Scan(&c.maxIdentifierLength); err != nil {
 			return err
 		}
-		for _, idx := range []string{"level ON _logs (level)", "message ON _logs (message)", "created_hour ON _logs (" + hour + ")"} {
-			if err := c.exec("CREATE INDEX idx_logs_" + idx); err != nil {
-				return err
-			}
+	}
+	for _, table := range c.systemTables(aux) {
+		if err := c.table(table.name, table.columns); err != nil {
+			return err
 		}
-		return nil
+	}
+	if aux {
+		hour := `strftime('%Y-%m-%d %H:00:00', created)`
+		message := "(message)"
+		if c.toPG {
+			hour = "left(created, 13)"
+			// A full B-tree entry can exceed the page limit for long messages.
+			message = `USING hash ("message")`
+		}
+		if err := c.systemIndex("idx_logs_level", "_logs (level)"); err != nil {
+			return err
+		}
+		if err := c.systemIndex("idx_logs_message", "_logs "+message); err != nil {
+			return err
+		}
+		return c.systemIndex("idx_logs_created_hour", "_logs ("+hour+")")
 	}
 
-	if err := c.table("_migrations", []column{
-		{"file", "VARCHAR(255) PRIMARY KEY NOT NULL"}, {"applied", applied + " NOT NULL"},
-	}); err != nil {
-		return err
-	}
 	if c.toPG {
 		for _, file := range overlayMigrations {
 			if err := c.exec(`INSERT INTO _migrations (file,applied) VALUES ($1,(extract(epoch FROM now())*1000000)::bigint)`, file); err != nil {
@@ -82,20 +135,7 @@ func (c converter) convert(aux bool) error {
 			}
 		}
 	}
-	if err := c.table("_params", []column{id, {"value", value + " DEFAULT NULL"}, created, updated}); err != nil {
-		return err
-	}
-	if err := c.table("_collections", []column{
-		id, {"system", "BOOLEAN DEFAULT FALSE NOT NULL"}, {"type", "TEXT DEFAULT 'base' NOT NULL"},
-		{"name", "TEXT UNIQUE NOT NULL"}, {"fields", "JSON DEFAULT '[]' NOT NULL"},
-		{"indexes", "JSON DEFAULT '[]' NOT NULL"}, {"listRule", "TEXT DEFAULT NULL"},
-		{"viewRule", "TEXT DEFAULT NULL"}, {"createRule", "TEXT DEFAULT NULL"},
-		{"updateRule", "TEXT DEFAULT NULL"}, {"deleteRule", "TEXT DEFAULT NULL"},
-		{"options", "JSON DEFAULT '{}' NOT NULL"}, created, updated,
-	}); err != nil {
-		return err
-	}
-	if err := c.exec("CREATE INDEX idx__collections_type ON _collections (type)"); err != nil {
+	if err := c.systemIndex("idx__collections_type", "_collections (type)"); err != nil {
 		return err
 	}
 	return c.collections()
@@ -108,41 +148,75 @@ type collection struct {
 	options    []byte
 }
 
-func (c converter) collections() error {
-	rows, err := c.dst.QueryContext(c.ctx, `SELECT name,type,fields,indexes,options FROM _collections ORDER BY created,id`)
+func (col collection) columns() []column {
+	columns := make([]column, 0, len(col.fields))
+	for _, f := range col.fields {
+		// Built-in field definitions are independent of the app instance.
+		field := newColumn(f.GetName(), f.ColumnType(nil))
+		if j, ok := f.(*core.JSONField); ok {
+			field.maxSize = j.CalculateMaxBodySize()
+		}
+		columns = append(columns, field)
+	}
+	return columns
+}
+
+func readCollections(ctx context.Context, tx *sql.Tx) ([]collection, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name,type,system,fields,indexes,options FROM _collections ORDER BY created,id`)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	var list []collection
+	systems := map[string]string{}
 	for rows.Next() {
 		var col collection
-		if err := rows.Scan(&col.name, &col.kind, &col.fields, &col.indexes, &col.options); err != nil {
-			return err
+		var system bool
+		if err := rows.Scan(&col.name, &col.kind, &system, &col.fields, &col.indexes, &col.options); err != nil {
+			return nil, err
+		}
+		if col.kind != "view" && col.kind != "auth" && col.kind != "base" {
+			return nil, fmt.Errorf("unknown collection type for %q", col.name)
+		}
+		if col.fields.GetByName("id") == nil {
+			return nil, fmt.Errorf("missing id field in collection %q", col.name)
+		}
+		if system {
+			systems[col.name] = col.kind
 		}
 		list = append(list, col)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for name, kind := range map[string]string{"_superusers": "auth", "_externalAuths": "base", "_mfas": "base", "_otps": "base", "_authOrigins": "base"} {
+		if systems[name] != kind {
+			return nil, fmt.Errorf("missing or invalid system collection %q", name)
+		}
+	}
+	return list, nil
+}
+
+func (c converter) collections() error {
+	list, err := readCollections(c.ctx, c.dst)
+	if err != nil {
 		return err
 	}
 	var views []collection
-	seen := map[string]bool{}
 	for _, col := range list {
-		switch col.kind {
-		case "view":
+		if col.kind == "view" {
+			if err := c.checkIdentifier(col.name); err != nil {
+				return err
+			}
+			for _, f := range col.fields {
+				if err := c.checkIdentifier(f.GetName()); err != nil {
+					return err
+				}
+			}
 			views = append(views, col)
 			continue
-		case "base", "auth":
-		default:
-			return fmt.Errorf("unknown collection type for %q", col.name)
 		}
-		seen[col.name] = true
-		var columns []column
-		for _, f := range col.fields {
-			// Built-in field definitions are independent of the app instance.
-			columns = append(columns, column{f.GetName(), f.ColumnType(nil)})
-		}
-		if err := c.table(col.name, columns); err != nil {
+		if err := c.table(col.name, col.columns()); err != nil {
 			return err
 		}
 		for _, index := range col.indexes {
@@ -151,16 +225,46 @@ func (c converter) collections() error {
 			}
 		}
 	}
-	for _, name := range []string{"_superusers", "_externalAuths", "_mfas", "_otps", "_authOrigins"} {
-		if !seen[name] {
-			return fmt.Errorf("missing system collection %q", name)
-		}
-	}
 	return c.views(views)
 }
 
-// SQLite defers resolving view dependencies. PostgreSQL requires each
-// referenced view to exist already, so retry missing dependencies in passes.
+// Inspect the actual query output, since PostgreSQL folds unquoted aliases
+// to lowercase. Preserve query order and PocketBase's string record IDs.
+func (c converter) createView(v collection, query string) error {
+	from := " FROM (" + query + "\n) AS pb_view"
+	rows, err := c.dst.QueryContext(c.ctx, "SELECT *"+from+" LIMIT 0")
+	if err != nil {
+		return err
+	}
+	names, err := rows.Columns()
+	if err := errors.Join(err, rows.Close()); err != nil {
+		return err
+	}
+	fields := make(map[string]string, len(v.fields))
+	for _, field := range v.fields {
+		fields[strings.ToLower(field.GetName())] = field.GetName()
+	}
+	projection := make([]string, len(names))
+	for i, name := range names {
+		key := strings.ToLower(name)
+		alias, ok := fields[key]
+		if !ok {
+			return fmt.Errorf("unexpected view column %q", name)
+		}
+		delete(fields, key)
+		expr := "pb_view." + quote(name)
+		if alias == "id" {
+			expr = "CAST(" + expr + " AS TEXT)"
+		}
+		projection[i] = expr + " AS " + quote(alias)
+	}
+	if len(fields) != 0 {
+		return errors.New("view query is missing declared fields")
+	}
+	return c.exec("CREATE VIEW " + quote(v.name) + " AS SELECT " + strings.Join(projection, ",") + from)
+}
+
+// Probing the query requires referenced views to exist on both engines.
 func (c converter) views(views []collection) error {
 	pending := views
 	for len(pending) > 0 {
@@ -175,14 +279,17 @@ func (c converter) views(views []collection) error {
 					return err
 				}
 			}
-			err := c.exec("CREATE VIEW " + quote(v.name) + " AS SELECT * FROM (" + opt.ViewQuery + "\n) AS pb_view")
+			err := c.createView(v, opt.ViewQuery)
 			if err != nil {
 				var pg *pgconn.PgError
-				if !c.toPG || !errors.As(err, &pg) || pg.Code != "42P01" {
+				missing := errors.As(err, &pg) && pg.Code == "42P01" || !c.toPG && strings.Contains(err.Error(), "no such table:")
+				if !missing {
 					return fmt.Errorf("view %q: %w", v.name, err)
 				}
-				if err := c.exec("ROLLBACK TO create_view"); err != nil {
-					return err
+				if c.toPG {
+					if err := c.exec("ROLLBACK TO create_view"); err != nil {
+						return err
+					}
 				}
 				retry = append(retry, v)
 			}
@@ -197,19 +304,12 @@ func (c converter) views(views []collection) error {
 		}
 		pending = retry
 	}
-	if !c.toPG {
-		for _, v := range views {
-			if err := c.exec("SELECT * FROM " + quote(v.name) + " LIMIT 0"); err != nil {
-				return fmt.Errorf("view %q: %w", v.name, err)
-			}
-		}
-	}
 	return nil
 }
 
 // Store the same portable SQL that is used to create each index and view.
 // Preserve the other options (including private auth settings) verbatim.
-func normalizeCollection(cols []column, row []any) error {
+func (c converter) normalizeCollection(cols []column, row []any) error {
 	positions := make(map[string]int, len(cols))
 	for i, col := range cols {
 		positions[col.name] = i
@@ -242,7 +342,7 @@ func normalizeCollection(cols []column, row []any) error {
 		}
 	}
 	i := positions["indexes"]
-	indexes, err := normalizeIndexes(name, fmt.Sprint(row[i]))
+	indexes, err := c.normalizeIndexes(name, fmt.Sprint(row[i]))
 	if err != nil {
 		return err
 	}
@@ -250,16 +350,24 @@ func normalizeCollection(cols []column, row []any) error {
 	return nil
 }
 
-func normalizeIndexes(name string, raw string) (string, error) {
+func (c converter) normalizeIndexes(name string, raw string) (string, error) {
 	var indexes []string
 	if err := json.Unmarshal([]byte(raw), &indexes); err != nil {
 		return "", err
 	}
 	for i, expr := range indexes {
+		expr, err := portableSQL(expr)
+		if err != nil {
+			return "", err
+		}
 		idx := dbutils.ParseIndex(expr)
 		idx.TableName = name
+		idx.Optional = false // A name collision must abort the restore.
 		if !idx.IsValid() || idx.SchemaName != "" {
 			return "", fmt.Errorf("invalid index on %q", name)
+		}
+		if err := c.checkIdentifier(idx.IndexName); err != nil {
+			return "", err
 		}
 		sql, err := portableSQL(idx.Build())
 		if err != nil {
@@ -274,31 +382,60 @@ func normalizeIndexes(name string, raw string) (string, error) {
 // Normalize SQLite identifier quotes (including in partial indexes) without
 // touching string literals. Don't allow additional statements in metadata.
 func portableSQL(s string) (string, error) {
-	s = strings.TrimSuffix(strings.TrimSpace(s), ";")
-	if strings.ContainsAny(s, ";\x00") || s == "" {
+	s = strings.TrimSpace(s)
+	if strings.ContainsRune(s, '\x00') || s == "" {
 		return "", errors.New("expected a single SQL expression")
 	}
 	var b strings.Builder
-	var quoted rune
-	for _, r := range s {
+	var quoted byte
+	var ended bool
+	for i := 0; i < len(s); i++ {
+		r := s[i]
 		switch {
-		case quoted == 0 && (r == '\'' || r == '"' || r == '`'):
+		case quoted != 0:
+			if quoted == '`' && r == '"' {
+				b.WriteByte('"')
+			}
+			if r == quoted {
+				quoted = 0 // doubled delimiters immediately reopen the quote
+				if r == '`' {
+					r = '"'
+				}
+			}
+		case strings.HasPrefix(s[i:], "--"):
+			n := strings.IndexAny(s[i:], "\r\n")
+			if n < 0 {
+				n = len(s) - i
+			}
+			b.WriteString(s[i : i+n])
+			i += n - 1
+			continue
+		case strings.HasPrefix(s[i:], "/*"):
+			n := strings.Index(s[i+2:], "*/")
+			if n < 0 {
+				return "", errors.New("unclosed SQL comment")
+			}
+			b.WriteString(s[i : i+n+4])
+			i += n + 3
+			continue
+		case ended && !strings.ContainsRune(" \t\r\n\f", rune(r)):
+			return "", errors.New("expected a single SQL expression")
+		case r == ';':
+			ended = true
+			continue
+		case r == '\'' || r == '"' || r == '`':
 			quoted = r
 			if r == '`' {
 				r = '"'
 			}
-		case quoted == r:
-			quoted = 0
-			if r == '`' {
-				r = '"'
-			}
-		case quoted == '`' && r == '"':
-			b.WriteRune('"')
 		}
-		b.WriteRune(r)
+		b.WriteByte(r)
 	}
 	if quoted != 0 {
 		return "", errors.New("unbalanced SQL quotes")
+	}
+	if b.Len() == 0 {
+		return "", errors.New("expected a single SQL expression")
 	}
 	return b.String(), nil
 }

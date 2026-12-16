@@ -2,15 +2,20 @@ package pgbackup
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/pocketbase/pocketbase/tools/filesystem"
+	"github.com/pocketbase/pocketbase/tools/filesystem/blob"
 )
 
 // S3Config selects a dedicated PocketBase file bucket.
@@ -55,16 +60,60 @@ func (s *S3Config) export(ctx context.Context, z *zip.Writer) error {
 		if obj.IsDir || (obj.Size == 0 && strings.HasSuffix(obj.Key, "/")) {
 			continue
 		}
-		if !validPath(obj.Key) {
+		if !validPath(obj.Key) || strings.HasSuffix(obj.Key, ".attrs") {
 			return errors.New("unsafe S3 object key")
+		}
+		attrs, err := bucket.Attributes(obj.Key)
+		if err != nil {
+			return errors.New("cannot read S3 object attributes")
 		}
 		reader, err := bucket.GetReader(obj.Key)
 		if err != nil {
 			return errors.New("cannot read S3 object")
 		}
-		if err := errors.Join(addFile(ctx, z, "storage/"+obj.Key, reader), reader.Close()); err != nil {
+		// PocketBase's fileblob driver stores these keys in a JSON sidecar.
+		// Multipart ETags need not be MD5s, so hash the archived bytes.
+		sum := md5.New()
+		path := "storage/" + obj.Key
+		if err := errors.Join(addFile(ctx, z, path, io.TeeReader(reader, sum)), reader.Close()); err != nil {
 			return errors.New("cannot archive S3 object")
 		}
+		sidecar, err := json.Marshal(map[string]any{
+			"user.cache_control":       attrs.CacheControl,
+			"user.content_disposition": attrs.ContentDisposition,
+			"user.content_encoding":    attrs.ContentEncoding,
+			"user.content_language":    attrs.ContentLanguage,
+			"user.content_type":        attrs.ContentType,
+			"user.metadata":            attrs.Metadata,
+			"md5":                      sum.Sum(nil),
+		})
+		if err != nil {
+			return err
+		}
+		if err := addFile(ctx, z, path+".attrs", bytes.NewReader(sidecar)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func uploadObject(ctx context.Context, bucket *filesystem.System, key string, r io.Reader, opts *blob.WriterOptions) error {
+	upload, cancel := context.WithCancel(ctx)
+	defer cancel()
+	bucket.SetContext(upload)
+	defer bucket.SetContext(ctx)
+	w, err := bucket.NewWriter(key, opts)
+	if err != nil {
+		return errors.New("cannot open S3 object for writing")
+	}
+	if err := copyStream(upload, w, r); err != nil {
+		// Close normally commits the upload, even after a source read error.
+		cancel()
+		_ = w.Close()
+		return errors.New("cannot restore S3 object")
+	}
+	if err := w.Close(); err != nil {
+		return errors.New("cannot restore S3 object")
 	}
 	return nil
 }
@@ -107,15 +156,24 @@ func (o Options) restoreStorage(ctx context.Context, dir string) error {
 			return err
 		}
 		defer bucket.Close()
+		local, err := filesystem.NewLocal(src)
+		if err != nil {
+			return err
+		}
+		defer local.Close()
 		return walkStorage(src, func(key string, r *os.File) error {
-			w, err := bucket.NewWriter(key, nil)
+			if strings.HasSuffix(key, ".attrs") {
+				return nil
+			}
+			attrs, err := local.Attributes(key)
 			if err != nil {
-				return errors.New("cannot open S3 object for writing")
+				return errors.New("cannot read storage attributes")
 			}
-			if err := errors.Join(copyStream(ctx, w, r), w.Close()); err != nil {
-				return errors.New("cannot restore S3 object")
-			}
-			return nil
+			return uploadObject(ctx, bucket, key, r, &blob.WriterOptions{
+				CacheControl: attrs.CacheControl, ContentDisposition: attrs.ContentDisposition,
+				ContentEncoding: attrs.ContentEncoding, ContentLanguage: attrs.ContentLanguage,
+				ContentType: attrs.ContentType, Metadata: attrs.Metadata,
+			})
 		})
 	}
 	if err := os.MkdirAll(o.StorageDir, 0700); err != nil {
