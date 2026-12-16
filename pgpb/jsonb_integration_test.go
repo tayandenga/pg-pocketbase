@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"testing"
 
+	validation "github.com/pocketbase/ozzo-validation/v4"
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
@@ -154,21 +155,127 @@ func checkJSONRecords(t *testing.T, app core.App, typ string) {
 	}
 }
 
+func bootstrapJSONApp(t *testing.T, dbs settingsTestDBs) *pocketbase.PocketBase {
+	t.Helper()
+	app := NewWithPostgres(dbs.pgURL, WithDataDBName(dbs.data), WithAuxDBName(dbs.aux),
+		WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir()}))
+	if err := app.Bootstrap(); err != nil {
+		shutdownTestApp(app)
+		t.Fatal(err)
+	}
+	return app
+}
+
+func TestJSONBReapply(t *testing.T) {
+	for _, tc := range []struct {
+		name, schemas string
+	}{
+		{"record only", ""},
+		{"mixed case", `CREATE SCHEMA "CaseSchema"`},
+		{"lowercase sibling", `CREATE SCHEMA "CaseSchema"; CREATE SCHEMA caseschema`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbs := newSettingsTestDBs(t, "pgpb_json_reapply")
+			if tc.schemas != "" {
+				for _, name := range []string{dbs.data, dbs.aux} {
+					if _, err := closingTestDB(t, dbs.pgURL, name).Exec(tc.schemas); err != nil {
+						t.Fatal(err)
+					}
+				}
+				dbs.pgURL = withQueryParam(t, dbs.pgURL, "search_path", `"CaseSchema"`)
+			}
+
+			func() {
+				app := bootstrapJSONApp(t, dbs)
+				defer shutdownTestApp(app)
+				seedJSONRecords(t, app)
+				checkJSONRecords(t, app, "jsonb")
+				var recorded bool
+				err := app.DB().NewQuery(`SELECT EXISTS (SELECT 1 FROM "_migrations"
+					WHERE file = '1640988002_jsonb_postgres.go')`).Row(&recorded)
+				if err != nil || !recorded {
+					t.Fatalf("migration recorded = %v: %v", recorded, err)
+				}
+
+				// Leave the migration recorded, as after a rollback to an older writer.
+				if _, err := app.DB().NewQuery(`ALTER TABLE items ALTER details TYPE json`).Execute(); err != nil {
+					t.Fatal(err)
+				}
+				if tc.schemas != "" {
+					_, err := app.DB().NewQuery(`ALTER TABLE "_collections"
+						ALTER fields TYPE json, ALTER indexes TYPE json, ALTER options TYPE json`).Execute()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}()
+			app := bootstrapJSONApp(t, dbs)
+			defer shutdownTestApp(app)
+			checkJSONRecords(t, app, "jsonb")
+		})
+	}
+}
+
+func TestJSONBFieldMaxSize(t *testing.T) {
+	dbs := newSettingsTestDBs(t, "pgpb_json_size")
+	func() {
+		app := bootstrapJSONApp(t, dbs)
+		defer shutdownTestApp(app)
+		articles := core.NewBaseCollection("articles")
+		articles.Fields.Add(&core.TextField{Name: "title"}, &core.JSONField{Name: "payload", MaxSize: 7})
+		if err := app.Save(articles); err != nil {
+			t.Fatal(err)
+		}
+		t.Run("fresh", func(t *testing.T) { checkJSONFieldMaxSize(t, app) })
+		if _, err := app.DB().NewQuery(`ALTER TABLE articles ALTER payload TYPE json`).Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+
+	app := bootstrapJSONApp(t, dbs)
+	defer shutdownTestApp(app)
+	t.Run("upgraded", func(t *testing.T) { checkJSONFieldMaxSize(t, app) })
+}
+
+func checkJSONFieldMaxSize(t *testing.T, app core.App) {
+	t.Helper()
+	articles := mustCollection(t, app, "articles")
+	checkOversize := func(r *core.Record) {
+		t.Helper()
+		r.Set("payload", `{"a": 2}`)
+		err := app.Save(r)
+		fields, _ := err.(validation.Errors)
+		sizeErr, ok := fields["payload"].(validation.Error)
+		if !ok || sizeErr.Code() != "validation_json_size_limit" {
+			t.Fatalf("expected JSON size limit, got %v", err)
+		}
+	}
+	checkOversize(core.NewRecord(articles))
+	r := core.NewRecord(articles)
+	r.Set("payload", `{"a":1}`)
+	if err := app.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := app.FindRecordById(articles, r.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw := loaded.GetRaw("payload").(types.JSONRaw); string(raw) != `{"a": 1}` {
+		t.Fatalf("expected expanded jsonb, got %s", raw)
+	}
+	loaded.Set("title", "updated")
+	if err := app.Save(loaded); err != nil {
+		t.Fatalf("title-only update: %v", err)
+	}
+	checkOversize(loaded)
+}
+
 // Recreate the pg.5 schema and its migration history. Also exercise a
 // restore that omits the privileged hash class after an in-place upgrade.
 func TestJSONBUpgradeFromPG5(t *testing.T) {
 	dbs := newSettingsTestDBs(t, "pgpb_json_upgrade")
-	start := func() *pocketbase.PocketBase {
-		app := NewWithPostgres(dbs.pgURL, WithDataDBName(dbs.data), WithAuxDBName(dbs.aux),
-			WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir()}))
-		if err := app.Bootstrap(); err != nil {
-			shutdownTestApp(app)
-			t.Fatal(err)
-		}
-		return app
-	}
 	func() {
-		app := start()
+		app := bootstrapJSONApp(t, dbs)
 		defer shutdownTestApp(app)
 		seedJSONRecords(t, app)
 	}()
@@ -199,7 +306,7 @@ func TestJSONBUpgradeFromPG5(t *testing.T) {
 				OPERATOR 1 = (json, json), FUNCTION 1 pgpb_json_hash(json)`)
 	}
 	func() {
-		app := start()
+		app := bootstrapJSONApp(t, dbs)
 		defer shutdownTestApp(app)
 		checkJSONRecords(t, app, "json")
 	}()
@@ -207,7 +314,7 @@ func TestJSONBUpgradeFromPG5(t *testing.T) {
 	for _, db := range []*sql.DB{data, aux} {
 		exec(db, `DROP OPERATOR CLASS pgpb_json_ops USING hash`)
 	}
-	app := start()
+	app := bootstrapJSONApp(t, dbs)
 	defer shutdownTestApp(app)
 	checkJSONRecords(t, app, "jsonb")
 	var ok bool

@@ -21,11 +21,11 @@ func init() {
 			return convertJSONColumns(app.AuxDB(), auxJSONChanges)
 		},
 		ReapplyCondition: func(app core.App, _ *core.MigrationsRunner, _ string) (bool, error) {
-			pending, err := needsJSONConversion(app.DB(), "_collections")
+			pending, err := needsJSONConversion(app.DB(), dataJSONChanges)
 			if err != nil || pending {
 				return pending, err
 			}
-			return needsJSONConversion(app.AuxDB(), "_logs")
+			return needsJSONConversion(app.AuxDB(), auxJSONChanges)
 		},
 	})
 }
@@ -35,12 +35,9 @@ const missingJSONHash = `NOT EXISTS (
 	WHERE op.opcintype = 'json'::regtype AND op.opcdefault AND am.amname = 'hash'
 )`
 
-func needsJSONConversion(db dbx.Builder, table string) (bool, error) {
+func needsJSONConversion(db dbx.Builder, query string) (bool, error) {
 	var pending bool
-	err := db.NewQuery(`SELECT ` + missingJSONHash + ` AND EXISTS (
-		SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass({:table})
-		AND atttypid = 'json'::regtype AND NOT attisdropped
-	)`).Bind(dbx.Params{"table": table}).Row(&pending)
+	err := db.NewQuery(`SELECT EXISTS (` + query + `)`).Row(&pending)
 	return pending, err
 }
 
@@ -51,7 +48,8 @@ const dataJSONChanges = `
 		string_agg(format('ALTER COLUMN %I TYPE jsonb USING %I::jsonb', a.attname, a.attname),
 			', ' ORDER BY a.attnum))
 	FROM pg_class t JOIN pg_attribute a ON a.attrelid = t.oid
-	WHERE t.relnamespace = current_schema()::regnamespace AND t.relkind = 'r'
+	JOIN pg_namespace n ON n.oid = t.relnamespace
+	WHERE n.nspname = current_schema() AND t.relkind = 'r'
 	  AND a.atttypid = 'json'::regtype AND NOT a.attisdropped
 	  AND ` + missingJSONHash + `
 	  AND ((t.relname = '_collections' AND a.attname IN ('fields', 'indexes', 'options'))
