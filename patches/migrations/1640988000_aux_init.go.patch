@@ -1,6 +1,6 @@
 --- upstream/migrations/1640988000_aux_init.go
 +++ pocketbase/migrations/1640988000_aux_init.go
-@@ -7,20 +7,7 @@
+@@ -7,23 +7,14 @@
  func init() {
  	core.SystemMigrations.Add(&core.Migration{
  		Up: func(txApp core.App) error {
@@ -22,3 +22,10 @@
  			return execErr
  		},
  		Down: func(txApp core.App) error {
++			if filter := core.LogTenantFilter(txApp); filter != nil {
++				_, err := txApp.AuxDB().Delete("_logs", filter).Execute()
++				return err
++			}
+ 			_, err := txApp.AuxDB().DropTable("_logs").Execute()
+ 			return err
+ 		},

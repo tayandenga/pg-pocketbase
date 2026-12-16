@@ -126,6 +126,24 @@ func TestLogTenantIsolation(t *testing.T) {
 	request("DELETE", "/api/logs", 204)
 	checkLogs(a, "alpha", 0)
 	checkLogs(b, "beta", 2)
+
+	// Reverting all system migrations must only delete this tenant's rows.
+	entry := &core.Log{Message: "alpha"}
+	entry.Id = "rollback"
+	if err := a.AuxSave(entry); err != nil {
+		t.Fatal(err)
+	}
+	runner := core.NewMigrationsRunner(a, core.SystemMigrations)
+	if _, err := runner.Down(len(core.SystemMigrations.Items())); err != nil {
+		t.Fatal(err)
+	}
+	if !b.AuxHasTable("_logs") {
+		t.Fatal("rollback dropped the shared log table")
+	}
+	checkLogs(b, "beta", 2)
+	if _, err := all.FindLogById(entry.Id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("rolled back tenant's log still present: %v", err)
+	}
 }
 
 func TestLogTenantUpgrade(t *testing.T) {
