@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -176,5 +177,63 @@ func TestPostgresLogTruncation(t *testing.T) {
 		FROM _logs`).Row(&ok)
 	if err != nil || !ok {
 		t.Fatalf("log truncation mismatch: %v", err)
+	}
+}
+
+func TestPostgresLongLogMessages(t *testing.T) {
+	// Repeated characters compress well enough to fit in a B-tree entry.
+	rng := rand.New(rand.NewPCG(1234, 5678))
+	buf := make([]byte, 7999)
+	for i := range buf {
+		buf[i] = '!' + byte(rng.IntN(90))
+	}
+	prefix := string(buf)
+	for _, mode := range []string{"fresh", "upgrade"} {
+		t.Run(mode, func(t *testing.T) {
+			app := newLogTestApp(t)
+			if mode == "upgrade" {
+				// The tenant migration is already recorded in the data database.
+				if _, err := app.AuxDB().NewQuery(`
+					DROP INDEX idx_logs_message;
+					CREATE INDEX idx_logs_message ON _logs (message);
+				`).Execute(); err != nil {
+					t.Fatal(err)
+				}
+				if err := app.RunSystemMigrations(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			indexID := func() int64 {
+				t.Helper()
+				var id int64
+				if err := app.AuxDB().NewQuery(`SELECT c.oid::bigint FROM pg_class c JOIN pg_am am ON am.oid = c.relam
+					WHERE c.oid = 'idx_logs_message'::regclass AND am.amname = 'hash'`).Row(&id); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			before := indexID()
+			if err := app.RunSystemMigrations(); err != nil {
+				t.Fatal(err)
+			}
+			if indexID() != before {
+				t.Fatal("replaced an existing hash index")
+			}
+
+			entry := &core.Log{Message: prefix + "é"}
+			entry.Id = "direct"
+			if err := app.AuxSave(entry); err != nil {
+				t.Fatal(err)
+			}
+			app.Logger().Info(prefix + "é")
+			flushTestLogs(t, app)
+			var messages []string
+			if err := app.AuxDB().NewQuery("SELECT message FROM _logs").Column(&messages); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(messages, []string{prefix, prefix}) {
+				t.Fatalf("expected two complete ASCII prefixes, got %d rows", len(messages))
+			}
+		})
 	}
 }

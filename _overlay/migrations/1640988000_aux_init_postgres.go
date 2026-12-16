@@ -14,7 +14,7 @@ func auxInitLogsSQL() string {
 		);
 
 		CREATE INDEX IF NOT EXISTS idx_logs_level on {{_logs}} ([[level]]);
-		CREATE INDEX IF NOT EXISTS idx_logs_message on {{_logs}} ([[message]]);
+		CREATE INDEX IF NOT EXISTS idx_logs_message on {{_logs}} USING hash ([[message]]);
 		CREATE INDEX IF NOT EXISTS idx_logs_created_hour on {{_logs}} (left([[created]], 13));
 	`
 }

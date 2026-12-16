@@ -77,6 +77,17 @@ func convertJSONColumns(db dbx.Builder, query string) error {
 		return nil
 	}
 
+	return withMigrationLockTimeout(db, func() error {
+		for _, change := range changes {
+			if _, err := db.NewQuery(change).Execute(); err != nil {
+				return fmt.Errorf("convert JSON columns (%s): %w", change, err)
+			}
+		}
+		return nil
+	})
+}
+
+func withMigrationLockTimeout(db dbx.Builder, migrate func() error) error {
 	// pg_settings reports lock_timeout in milliseconds, regardless of the
 	// unit used by the caller. Zero disables the timeout.
 	var previous string
@@ -90,10 +101,8 @@ func convertJSONColumns(db dbx.Builder, query string) error {
 			return err
 		}
 	}
-	for _, change := range changes {
-		if _, err := db.NewQuery(change).Execute(); err != nil {
-			return fmt.Errorf("convert JSON columns (%s): %w", change, err)
-		}
+	if err := migrate(); err != nil {
+		return err
 	}
 	if capWait {
 		_, err := db.NewQuery("SELECT set_config('lock_timeout', {:timeout}, true)").
