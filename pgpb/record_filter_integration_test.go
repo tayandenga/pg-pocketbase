@@ -108,3 +108,51 @@ func TestRecordFilterJoinsWithoutCondition(t *testing.T) {
 		})
 	}
 }
+
+// Exercise the raw column, without :each, including an independently
+// computed JSONB view column whose type PocketBase infers as JSON.
+func checkArrayFilters(t *testing.T, app core.App) {
+	t.Helper()
+	r, err := app.FindFirstRecordByFilter("items", "details.rank = 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"empty", "missing"} {
+		if _, err := app.DB().Insert("items", map[string]any{"id": id}).Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := core.NewViewCollection("item_arrays")
+	view.ViewQuery = `SELECT id, (CASE WHEN id = 'missing' THEN NULL ELSE colors END) AS tags FROM items`
+	if err := app.Save(view); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		collection, filter string
+		want               int
+	}{
+		{"items", `colors ?= "red"`, 1},
+		{"items", `colors ?= "red" && colors ?= "blue"`, 1},
+		{"items", `"red" ?= colors`, 1},
+		{"items", `colors ?!= "blue"`, 1},
+		{"items", `colors ?~ "RE"`, 1},
+		{"items", `colors ?!~ "lu"`, 1},
+		{"items", `colors ?> "blue"`, 1},
+		{"items", `colors ?<= "blue"`, 2},
+		{"items", `photos ?= "` + r.GetStringSlice("photos")[0] + `"`, 1},
+		{"items", `categories ?= "` + r.GetStringSlice("categories")[0] + `"`, 1},
+		{"items", `categories.label ?= "a"`, 1},
+		{"item_arrays", `tags ?= "blue"`, 2},
+		{"item_arrays", `tags ?!= "blue"`, 1},
+		{"item_arrays", `tags ?~ "BL"`, 2},
+		{"item_arrays", `tags ?!~ "ed"`, 2},
+		{"item_arrays", `tags ?> "blue"`, 1},
+		{"item_arrays", `tags ?<= "blue"`, 2},
+	} {
+		got, err := app.FindRecordsByFilter(test.collection, test.filter, "id", 0, 0)
+		if err != nil || len(got) != test.want {
+			t.Errorf("%s %s: got %d records, want %d: %v", test.collection, test.filter, len(got), test.want, err)
+		}
+	}
+}

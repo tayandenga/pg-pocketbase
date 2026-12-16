@@ -28,6 +28,10 @@ func buildResolversExpr(
 	op fexpr.SignOp,
 	right *ResolverResult,
 ) (dbx.Expression, error) {
+	if isAnyMatchOp(op) && (left.MultiValue || right.MultiValue) {
+		return matchArrayElements(left, op, right)
+	}
+
 	var expr dbx.Expression
 
 	switch op {
@@ -104,6 +108,46 @@ func buildResolversExpr(
 	}
 
 	return expr, nil
+}
+
+// Keep each predicate independent, including two tests on the same field.
+// A lax wildcard also visits a view's scalar result once. Empty arrays and
+// SQL NULL produce no candidates, even for negative any-match operators.
+func matchArrayElements(left *ResolverResult, op fexpr.SignOp, right *ResolverResult) (dbx.Expression, error) {
+	var sources []string
+	operand := func(input *ResolverResult) *ResolverResult {
+		result := *input
+		result.MultiValue = false
+		if input.MultiValue {
+			alias := "__item" + security.PseudorandomString(8)
+			sources = append(sources, "jsonb_path_query("+input.Identifier+"::jsonb, 'lax $[*]') AS {{"+alias+"}}(val)")
+			result.Identifier = "[[" + alias + ".val]]"
+		}
+
+		switch op {
+		case fexpr.SignAnyLike, fexpr.SignAnyNlike:
+			if input.MultiValue {
+				result.Identifier = "(" + result.Identifier + " #>> '{}')"
+			}
+		default:
+			// Compare typed JSON scalars. A text parameter such as "go"
+			// must be encoded as a JSON string, never parsed as JSON.
+			if !input.MultiValue {
+				result.Identifier = castToJsonb(input)
+			}
+			result.NullFallback = NullFallbackDisabled
+		}
+		return &result
+	}
+
+	l, r := operand(left), operand(right)
+	test, err := buildResolversExpr(l, op, r)
+	if err != nil {
+		return nil, err
+	}
+	return dbx.Exists(&concatExpr{separator: " ", parts: []dbx.Expression{
+		dbx.NewExp("SELECT 1 FROM " + strings.Join(sources, " CROSS JOIN ") + " WHERE"), test,
+	}}), nil
 }
 
 func resolveToken(token fexpr.Token, fieldResolver FieldResolver) (*ResolverResult, error) {

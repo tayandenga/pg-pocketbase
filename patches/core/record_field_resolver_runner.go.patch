@@ -63,3 +63,11 @@
  		r.multiMatch.ValueIdentifier = fmt.Sprintf("[[%s.value]]", jeAlias2)
  
  		result.MultiMatchSubQuery = r.multiMatch
+@@ -812,6 +809,7 @@
+ 	// -------------------------------------------------------
+ 	result := &search.ResolverResult{
+ 		Identifier: "[[" + r.activeTableAlias + "." + cleanFieldName + "]]",
++		MultiValue: modifier == "" && ((isMultivaluer && multvaluer.IsMultiple()) || (collection.IsView() && field.Type() == FieldTypeJSON)),
+ 	}
+ 
+ 	if r.withMultiMatch {

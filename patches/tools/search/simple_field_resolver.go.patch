@@ -1,6 +1,16 @@
 --- upstream/tools/search/simple_field_resolver.go
 +++ pocketbase/tools/search/simple_field_resolver.go
-@@ -115,10 +115,6 @@
+@@ -34,6 +34,9 @@
+ 	// Params is a map with db placeholder->value pairs that will be added
+ 	// to the query when building both resolved operands/sides in a single expression.
+ 	Params dbx.Params
++
++	// MultiValue marks a raw JSON array candidate for any-match operators.
++	MultiValue bool
+ 
+ 	// MultiMatchSubQuery is an optional sub query expression that will be added
+ 	// in addition to the combined ResolverResult expression during build.
+@@ -115,10 +118,6 @@
  
  	return &ResolverResult{
  		NullFallback: NullFallbackDisabled,

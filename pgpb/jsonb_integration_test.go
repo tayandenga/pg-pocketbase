@@ -55,6 +55,7 @@ func TestJSONBNonSuperuser(t *testing.T) {
 	}
 	seedJSONRecords(t, app)
 	checkJSONRecords(t, app, "jsonb")
+	checkArrayFilters(t, app)
 }
 
 func seedJSONRecords(t *testing.T, app core.App) {
