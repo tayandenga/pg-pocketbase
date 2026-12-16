@@ -50,6 +50,14 @@ New PostgreSQL columns for JSON, multi-value fields, geo points, collection meta
 
 Databases from `v0.40.6-pg.5` with the default `pgpb_json_ops` hash class keep their existing `json` columns and dependent views. New fields use `jsonb`. If the class is absent, including after a restore to a managed server, a system migration converts PocketBase JSON columns in each affected database. It strips NUL escapes from old log data. Allow time and disk space for table rewrites under exclusive locks. Before such a restore, check that record data can be cast to `jsonb` and recreate any views depending on converted columns after the migration.
 
+Each JSON conversion waits at most 10 seconds for a lock. A stricter session `lock_timeout` still applies. Retry the migration after the blocking transaction ends if PostgreSQL reports `55P03`.
+
+### Array filters and distance
+
+Use `tags ?= "go"` to match a single element of a multi-select, multi-file, multi-relation or JSONB array projected by a view. Each predicate tests its own set of elements. For example, `tags ?!= "go"` matches `["go","sql"]` because one element differs. Empty arrays and SQL NULL have no elements. The same rule applies to `?~`, `?!~` and ordering comparisons.
+
+`geoDistance(lonA, latA, lonB, latB)` returns kilometres. Arguments can be numbers or fields. Missing coordinates yield NULL. For example, to find nearby records and order them by distance, use `geoDistance(point.lon, point.lat, 21.0, 52.2) < 50` as the filter and `geoDistance(point.lon, point.lat, 21.0, 52.2),id` as the sort.
+
 ## Using it from an application
 
 The application requires the overlay like any other module, and builds against the PocketBase release patched by this repository's `scripts/setup.sh` (the same script `make setup` runs here). Go ignores a dependency's `replace` lines, so the application carries the one line this repository's own `go.mod` has:
@@ -107,6 +115,39 @@ silent is pinged, so a dead one is noticed even when nothing is published.
 
 The bridge does not deduplicate cron jobs. See [Cron Jobs](#cron-jobs).
 
+### Isolated application schemas
+
+Use a distinct schema for each application and the same schema for every replica of that application.
+
+```go
+app := pgpb.NewWithPostgres(os.Getenv("POSTGRES_URL"),
+    pgpb.WithSchema("app_one"),
+    pgpb.WithBridge(),
+)
+```
+
+`WithSchema` overrides `PGPB_SCHEMA`. Supply a single unquoted name of 1–63 UTF-8 bytes without NUL. An explicit empty name fails at bootstrap. Omitting both settings preserves the URL or server search path and the original channel and lock names.
+
+The selected schema is the only application schema on every connection's search path, including the auxiliary database and side pools. Bootstrap creates a missing schema when permitted. On managed installations, pre-create the schema in both databases with the application role as owner. Install `pgcrypto` once per database, typically in `public`, and grant the application role usage on its namespace. The `randomblob` shim calls the extension by its qualified name.
+
+Each schema has separate bridge tables, triggers, notification channels, migration locks and backup locks. Configure the schema explicitly on all replicas for this isolation. Keep storage directories or buckets separate as well. Use database grants to control which schemas each role may access.
+
+### Sharing an auxiliary log table
+
+Applications with separate data databases can share the same auxiliary table by selecting different log tenants.
+
+```go
+app := pgpb.NewWithPostgres(os.Getenv("POSTGRES_URL"),
+    pgpb.WithDataDBName("data_one"),
+    pgpb.WithAuxDBName("pb_auxiliary"),
+    pgpb.WithLogTenant("alpha"),
+)
+```
+
+`WithLogTenant` overrides `PGPB_LOG_TENANT`, including when the option is explicitly empty. A named tenant scopes direct and batched writes, model queries, log statistics, retention and the log API, including bulk deletion. Existing rows get the empty tenant on upgrade. The migration adds an index on `(tenant, created)`.
+
+**An empty tenant writes the empty string and reads and deletes across all tenants.** This includes automatic retention and `DELETE /api/logs`. Set a distinct non-empty tenant on each writer using a shared table. A tenant is an application filter. Direct SQL still has the privileges of the database role. When combined with `WithSchema`, the tenant selects rows within that schema's own log table.
+
 ### Migrations
 
 When the runner owns both transactions, `Up()` and `Down()` take the auxiliary advisory lock first and the data lock second. The data transaction commits first. The auxiliary lock lasts until the auxiliary commit, so the next instance sees both the migration history and the tables it describes. The keys differ so both pools can point at one database.
@@ -158,6 +199,9 @@ go build -tags "postgres,no_default_driver" -o pgpb-backup ./cmd/pgpb-backup/
 
 - Database names default to `pb_data` and `pb_auxiliary`. For separate connections, use `--data-url-env DATA_URL --aux-url-env AUX_URL` with full URLs in those variables. Pass environment variable names only on the command line.
 - Export always includes `data.db` and `auxiliary.db`. Without `--include-logs`, either direction creates an empty log table. Omit storage flags for database-only conversion, or use `--s3` instead of `--storage-dir` to copy a dedicated file bucket using the [PB_S3 settings](#s3-auto-configuration). Set the endpoint, region, bucket, access key, secret and optional path style. The tool preserves settings verbatim. Keep the encryption key and review storage settings before starting the restored app.
+- With `--include-logs --log-tenant alpha`, export selects only that tenant and import assigns that tenant to every imported log. The archive has the standard SQLite columns and migration history. Without `--log-tenant`, export selects all logs and import assigns the empty tenant. Pass the flag explicitly to the tool, independently of server environment settings.
+- A named import requires `auxiliary.db`. A fresh destination receives the tenant column and index. For a populated destination, `--force --include-logs --log-tenant alpha` replaces the application data as usual but deletes only that tenant's logs from a verified, upgraded log table. Other tenants and indexes remain in place. If an imported log ID belongs to another tenant, the import fails and rolls back. **Unscoped `--force` replaces the entire log table**, even without `--include-logs`.
+- Import accepts `--max-entries` for the total ZIP entry count, including skipped entries, and `--max-bytes` for cumulative uncompressed bytes written during extraction. Both default to zero (unlimited). Set positive limits for the expected archive size. Library callers can use `LogTenant`, `MaxEntries` and `MaxExpandedBytes` on `pgbackup.Options` or the corresponding `ExportOptions` and `ImportOptions` aliases.
 - **Import only trusted archives.** They include credentials and SQL for views and indexes. Import refuses non-empty targets unless `--force` replaces PocketBase tables, views and logs. Files with matching keys are overwritten, other files remain. Each database commits independently and storage changes cannot be rolled back. Use fresh destinations for recovery.
 - Collection indexes and view queries must use SQL supported by both engines. Custom tables, triggers and extensions are outside the archive conversion. PostgreSQL JSONB can change key order and number formatting. Import strips NUL characters unsupported by PostgreSQL.
 
@@ -260,6 +304,8 @@ With the defaults that is 99 without the bridge and 107 with it. `pgpb.MaxConnec
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `POSTGRES_URL` | *(required)* | PostgreSQL connection string |
+| `PGPB_SCHEMA` | *(empty)* | Application schema for both databases and internal pools |
+| `PGPB_LOG_TENANT` | *(empty)* | Log tenant. Empty reads and deletes across all tenants |
 | `PGPB_ADMIN_EMAILS` | *(empty)* | Comma-separated email allowlist for admin elevation |
 | `PB_S3_ENABLED` | `false` | Enable S3 file storage |
 | `PB_S3_ENDPOINT` | | S3 endpoint URL |
@@ -322,6 +368,7 @@ These are created in each database before migrations run. Each one is checked fi
 | `uuid_generate_v7()` | RFC 9562 UUIDv7 generation |
 | `hex(bytea)` | SQLite `hex()` equivalent |
 | `randomblob(int)` | Maps to `gen_random_bytes` |
+| `pgpb_geo_distance(text, text, text, text)` | Distance in kilometres for `geoDistance` filters and sorts |
 | `json_valid(text)` | JSON validation |
 | `JSON_EXTRACT(jsonb, text)` | SQLite `JSON_EXTRACT()` for log `data.*` filters |
 | `json_query_or_null(jsonb, text)` | Safe JSON path extraction |
@@ -332,8 +379,6 @@ These are created in each database before migrations run. Each one is checked fi
 
 Behaviour that differs from SQLite PocketBase:
 
-- **Raw `?=` on multi-value fields.** A filter that compares a multi-select (or a view's json column) with `?=` against a plain value can fail with `invalid input syntax for type json`. Single-value comparisons and relation traversal work.
-- **`geoDistance`** is not implemented.
 - **Live UI backups.** Backup and restore through `/_/` remain unsupported on PostgreSQL. The UI archive contains files only. Use [`cmd/pgpb-backup`](#portable-backups-pgpb-backup) for offline import and export of standard PocketBase ZIPs with local or S3 storage.
 - **Case-insensitive matching follows the database locale.** `~` and `!~` use `ILIKE`. Under a `C` (or `POSIX`) ctype only ASCII letters are folded, which is also what SQLite's `LIKE` does; under an ICU or UTF-8 locale letters like `Ł`/`ł` match too. The `nocase` collation needs a server built with ICU.
 - **Sorting by a field of a multiple relation** (`sort=tags.name`) uses one value per record: the lowest for an ascending sort and the highest for a descending one. SQLite uses the value of the first related id stored in the field, so the order differs when a record's ids are not stored in the order of that value. Rows without a related record come first ascending and last descending, as in SQLite.
