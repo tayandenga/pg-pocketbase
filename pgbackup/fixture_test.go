@@ -141,6 +141,16 @@ func seed(t *testing.T, app core.App, postgres bool) {
 	_, err = app.DB().NewQuery(`UPDATE _collections SET created='2000-01-01 00:00:00.000Z' WHERE name='dependent'`).Execute()
 	check(t, err)
 
+	// The application owns this collection, even during a scoped log restore.
+	records := core.NewBaseCollection("_logs")
+	records.Fields.Add(&core.TextField{Name: "tenant"})
+	check(t, app.Save(records))
+	for _, name := range []string{"alpha", "beta"} {
+		row := core.NewRecord(records)
+		row.Set("tenant", name)
+		check(t, app.Save(row))
+	}
+
 	log := &core.Log{Message: "ready", Level: 4, Created: types.NowDateTime(), Data: types.JSONMap[any]{"attr": "ok", "literal": `\u0000`}}
 	log.Id = logID
 	check(t, app.AuxSave(log))
@@ -175,6 +185,12 @@ func verify(t *testing.T, app core.App, postgres, logs bool) string {
 	if len(collections) < 10 {
 		t.Fatal("missing collections")
 	}
+	records, err := app.FindRecordsByFilter("_logs", "", "tenant", 0, 0)
+	check(t, err)
+	if len(records) != 2 || records[0].GetString("tenant") != "alpha" || records[1].GetString("tenant") != "beta" {
+		t.Fatal("application _logs records were filtered or reassigned")
+	}
+	fmt.Fprint(h, records[0].Id, records[1].Id)
 	for _, name := range []string{"authors", "_superusers"} {
 		rs, err := app.FindAllRecords(name)
 		check(t, err)

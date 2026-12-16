@@ -23,6 +23,7 @@ type converter struct {
 	src                 source
 	dst                 *sql.Tx
 	toPG                bool
+	aux                 bool
 	maxIdentifierLength int
 	logTenant           string
 	reuseLogs           bool
@@ -108,6 +109,7 @@ func (c converter) systemTables(aux bool) []tableDefinition {
 }
 
 func (c converter) convert(aux bool) error {
+	c.aux = aux
 	if c.toPG {
 		if err := c.dst.QueryRowContext(c.ctx, "SHOW max_identifier_length").Scan(&c.maxIdentifierLength); err != nil {
 			return err

@@ -30,6 +30,8 @@ func (c converter) copyTable(name string, cols []column) error {
 	if len(cols) == 0 {
 		return errors.New("no fields")
 	}
+	// A main database collection can also be named _logs.
+	systemLogs := c.aux && name == "_logs"
 	var names, defs, params, projection []string
 	var args []any
 	for i, col := range cols {
@@ -38,7 +40,7 @@ func (c converter) copyTable(name string, cols []column) error {
 		}
 		q := quote(col.name)
 		names = append(names, q)
-		if c.toPG && name == "_logs" && col.name == "tenant" {
+		if c.toPG && systemLogs && col.name == "tenant" {
 			// A portable archive never supplies a tenant, even if a custom
 			// source table happens to include such a column.
 			projection = append(projection, "$1")
@@ -54,7 +56,7 @@ func (c converter) copyTable(name string, cols []column) error {
 		params = append(params, "$"+strconv.Itoa(i+1))
 	}
 	table := quote(name)
-	if name != "_logs" || !c.reuseLogs {
+	if !systemLogs || !c.reuseLogs {
 		if err := c.exec("CREATE TABLE " + table + " (" + strings.Join(defs, ",") + ")"); err != nil {
 			return err
 		}
@@ -66,7 +68,7 @@ func (c converter) copyTable(name string, cols []column) error {
 	// Qualify every source column so SQLite can't treat a missing column
 	// as a double-quoted string literal.
 	query := "SELECT " + strings.Join(projection, ",") + " FROM " + table + " AS s"
-	if !c.toPG && name == "_logs" && c.logTenant != "" {
+	if !c.toPG && systemLogs && c.logTenant != "" {
 		query += " WHERE s.tenant = $1"
 		args = append(args, c.logTenant)
 	}
