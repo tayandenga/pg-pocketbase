@@ -1,6 +1,7 @@
 package pgpb
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/pocketbase/pocketbase"
@@ -153,6 +154,42 @@ func checkArrayFilters(t *testing.T, app core.App) {
 		got, err := app.FindRecordsByFilter(test.collection, test.filter, "id", 0, 0)
 		if err != nil || len(got) != test.want {
 			t.Errorf("%s %s: got %d records, want %d: %v", test.collection, test.filter, len(got), test.want, err)
+		}
+	}
+
+	if _, err := app.DB().NewQuery(`INSERT INTO items (id, details, colors) VALUES
+		('scalar', 'null', '[null]'), ('array', '[null]', '[]'),
+		('none', '[]', '[]'), ('absent', NULL, '[]')`).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	nulls := core.NewViewCollection("item_nulls")
+	nulls.ViewQuery = `SELECT id, details AS tags FROM items WHERE id IN ('scalar','array','none','absent')`
+	if err := app.Save(nulls); err != nil {
+		t.Fatal(err)
+	}
+	// SQLite json_each emits one SQL NULL for both null and [null].
+	for _, test := range []struct {
+		collection, filter string
+		want               []string
+	}{
+		{"item_nulls", "tags ?= null", []string{"array", "scalar"}},
+		{"item_nulls", "null ?= tags", []string{"array", "scalar"}},
+		{"item_nulls", "tags ?!= null", nil},
+		{"item_nulls", "null ?!= tags", nil},
+		{"item_nulls", `tags ?< "a"`, nil},
+		{"items", "colors ?= details", []string{"scalar"}},
+		{"items", "details ?= colors", []string{"scalar"}},
+	} {
+		rows, err := app.FindRecordsByFilter(test.collection, test.filter, "id", 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, row := range rows {
+			ids = append(ids, row.Id)
+		}
+		if !slices.Equal(ids, test.want) {
+			t.Errorf("%s %s: got %v, want %v", test.collection, test.filter, ids, test.want)
 		}
 	}
 }

@@ -128,6 +128,8 @@ func matchArrayElements(left *ResolverResult, op fexpr.SignOp, right *ResolverRe
 		case fexpr.SignAnyLike, fexpr.SignAnyNlike:
 			if input.MultiValue {
 				result.Identifier = "(" + result.Identifier + " #>> '{}')"
+			} else if inferDeterministicType(input) == "jsonb" {
+				result.Identifier = "NULLIF(" + result.Identifier + ", 'null'::jsonb)"
 			}
 		default:
 			// Compare typed JSON scalars. A text parameter such as "go"
@@ -135,6 +137,9 @@ func matchArrayElements(left *ResolverResult, op fexpr.SignOp, right *ResolverRe
 			if !input.MultiValue {
 				result.Identifier = castToJsonb(input)
 			}
+			// Normalize both operands after expansion. A JSON null contributes
+			// one NULL candidate, while a SQL NULL source contributes none.
+			result.Identifier = "NULLIF(" + result.Identifier + ", 'null'::jsonb)"
 			result.NullFallback = NullFallbackDisabled
 		}
 		return &result
