@@ -236,4 +236,44 @@ func TestPostgresLongLogMessages(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("preserve_custom_btree", func(t *testing.T) {
+		app := newLogTestApp(t)
+		cases := []struct {
+			name string
+			ddl  string
+		}{
+			{"text_pattern_ops", "CREATE INDEX idx_logs_message ON _logs (message text_pattern_ops)"},
+			{"sort_order", "CREATE INDEX idx_logs_message ON _logs (message DESC)"},
+			{"collation", `CREATE INDEX idx_logs_message ON _logs (message COLLATE "POSIX")`},
+			{"fillfactor", "CREATE INDEX idx_logs_message ON _logs (message) WITH (fillfactor = 80)"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := app.AuxDB().NewQuery("DROP INDEX IF EXISTS idx_logs_message; " + tc.ddl).Execute(); err != nil {
+					t.Fatal(err)
+				}
+				readIndex := func() (int64, string) {
+					t.Helper()
+					var row struct {
+						OID int64  `db:"oid"`
+						Def string `db:"def"`
+					}
+					if err := app.AuxDB().NewQuery(`SELECT c.oid::bigint AS oid, pg_get_indexdef(c.oid) AS def
+						FROM pg_class c WHERE c.oid = 'idx_logs_message'::regclass`).One(&row); err != nil {
+						t.Fatal(err)
+					}
+					return row.OID, row.Def
+				}
+				beforeOID, beforeDef := readIndex()
+				if err := app.RunSystemMigrations(); err != nil {
+					t.Fatal(err)
+				}
+				afterOID, afterDef := readIndex()
+				if afterOID != beforeOID || afterDef != beforeDef {
+					t.Fatalf("custom index replaced: before=(%d, %q) after=(%d, %q)", beforeOID, beforeDef, afterOID, afterDef)
+				}
+			})
+		}
+	})
 }
