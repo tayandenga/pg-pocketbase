@@ -161,3 +161,54 @@ func TestLogTenantUpgrade(t *testing.T) {
 		t.Fatalf("legacy log: %v, %v", ok, err)
 	}
 }
+
+func TestLogTenantSettingsCleanup(t *testing.T) {
+	data, aux := "pgpb_data_"+randomSuffix(), "pgpb_logs_"+randomSuffix()
+	u := restrictedDatabases(t, data, aux)
+	t.Setenv("PGPB_LOG_TENANT", "alpha")
+	newApp := func(opts ...Option) *pocketbase.PocketBase {
+		t.Helper()
+		opts = append(opts, WithDataDBName(data), WithAuxDBName(aux),
+			WithPocketBaseConfig(pocketbase.Config{DefaultDataDir: t.TempDir()}))
+		app := NewWithPostgres(u.String(), opts...)
+		t.Cleanup(func() { shutdownTestApp(app) })
+		return app
+	}
+	all := newApp(WithLogTenant(""))
+	if err := all.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	alpha := newApp()
+	db := closingTestDB(t, u.String(), aux)
+	logs := all.Settings().Logs
+	now := types.NowDateTime()
+	old := now.AddDate(0, 0, -logs.MaxDays-1)
+
+	// Each row matches just one reason for deletion, or neither. Read the
+	// whole table so the tenant filter cannot hide an unintended deletion.
+	check := func(action string, run func() error, want string) {
+		t.Helper()
+		for _, tenant := range []string{"alpha", "beta"} {
+			_, err := db.Exec(`INSERT INTO _logs (id, tenant, created, level) VALUES
+				($1 || '_expired', $1, $2, $4),
+				($1 || '_low',     $1, $3, $5),
+				($1 || '_keep',    $1, $3, $4)
+				ON CONFLICT (id) DO NOTHING`, tenant, old.String(), now.String(), logs.MinLevel, logs.MinLevel-1)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := run(); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		var got string
+		err := db.QueryRow(`SELECT string_agg(id, ',' ORDER BY id) FROM _logs WHERE tenant IN ('alpha','beta')`).Scan(&got)
+		if err != nil || got != want {
+			t.Errorf("%s: remaining logs %q, want %q: %v", action, got, want, err)
+		}
+	}
+	const scoped = "alpha_keep,beta_expired,beta_keep,beta_low"
+	check("bootstrap", alpha.Bootstrap, scoped)
+	check("reload", alpha.ReloadSettings, scoped)
+	check("unscoped reload", all.ReloadSettings, "alpha_keep,beta_keep")
+}

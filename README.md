@@ -144,7 +144,7 @@ app := pgpb.NewWithPostgres(os.Getenv("POSTGRES_URL"),
 )
 ```
 
-`WithLogTenant` overrides `PGPB_LOG_TENANT`, including when the option is explicitly empty. A named tenant scopes direct and batched writes, model queries, log statistics, retention and the log API, including bulk deletion. Existing rows get the empty tenant on upgrade. The migration adds an index on `(tenant, created)`.
+`WithLogTenant` overrides `PGPB_LOG_TENANT`, including when the option is explicitly empty. A named tenant scopes direct and batched writes, model queries, log statistics, retention and the log API, including bulk deletion. At bootstrap and on each settings reload, cleanup removes expired and below-threshold entries only for that tenant. Existing rows get the empty tenant on upgrade. The migration adds an index on `(tenant, created)`.
 
 **An empty tenant writes the empty string and reads and deletes across all tenants.** This includes automatic retention and `DELETE /api/logs`. Set a distinct non-empty tenant on each writer using a shared table. A tenant is an application filter. Direct SQL still has the privileges of the database role. When combined with `WithSchema`, the tenant selects rows within that schema's own log table.
 

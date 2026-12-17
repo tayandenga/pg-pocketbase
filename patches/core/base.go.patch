@@ -207,3 +207,13 @@
  	}
  
  	handler := logger.NewBatchHandler(logger.BatchOptions{
+@@ -1630,6 +1564,9 @@
+ 				"date":  createdBefore.String(),
+ 				"level": e.App.Settings().Logs.MinLevel,
+ 			})
++			if tenantFilter := LogTenantFilter(e.App); tenantFilter != nil {
++				expr = dbx.And(tenantFilter, expr)
++			}
+ 			_, err = e.App.AuxNonconcurrentDB().Delete((&Log{}).TableName(), expr).Execute()
+ 			if err != nil {
+ 				e.App.Logger().Debug("Failed to cleanup old logs", "error", err)
