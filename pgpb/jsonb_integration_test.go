@@ -21,7 +21,7 @@ func restrictedDatabases(t *testing.T, names ...string) *url.URL {
 	// bootstrap, migrations, serve hooks and both pools, uses the owner.
 	server := getTestPostgresURL(t)
 	admin := adminDB(t, server)
-	role := "pgpb_owner_" + randomSuffix()
+	role := "pgpb_owner_" + security.RandomString(16)
 	password := security.RandomString(32)
 	if _, err := admin.Exec(`CREATE ROLE ` + quoteIdent(role) +
 		` LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '` + password + `'`); err != nil {
