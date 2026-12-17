@@ -375,6 +375,10 @@ These are created in each database before migrations run. Each one is checked fi
 | `strftime(format, time_value)` | SQLite `strftime()` compatibility |
 | `nocase` collation | Case-insensitive text comparison |
 
+If a separate bootstrap role installed the shims, call `pgpb.TransferShimOwnership(ctx, connString, dbName, owner)` as that role before the runtime role upgrades them. Run it for each data and auxiliary database. `dbName` overrides the URL database, and the URL's `search_path` selects the current schema. The bootstrap role must own the shims and be able to `SET ROLE` to the new owner, who needs `CREATE` on the schema. No superuser privileges are required.
+
+The transfer changes existing shim functions and operators in one transaction. It creates nothing, leaves the extension and collation alone, and runs no DDL when ownership already matches or the database is empty.
+
 ## Known Limits
 
 Behaviour that differs from SQLite PocketBase:

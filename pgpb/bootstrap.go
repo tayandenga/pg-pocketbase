@@ -3,8 +3,12 @@ package pgpb
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // functionShims are the objects that provide SQLite-equivalent functions in
@@ -223,7 +227,8 @@ var functionShims = []schemaItem{
 func scalarEquality(left, right, function string) schemaItem {
 	signature := fmt.Sprintf("=(%s,%s)", left, right)
 	return schemaItem{
-		name: "operator " + signature,
+		name:              "operator " + signature,
+		operatorSignature: signature,
 		// Check the catalog in the current statement snapshot. Concurrent
 		// installers can have looked up a missing operator before waiting
 		// on the bootstrap lock. A commutator shell has no function yet.
@@ -343,6 +348,8 @@ func cryptoExtension(schema string) schemaItem {
 	}
 }
 
+const randomBlobSignature = "randomblob(integer)"
+
 // Bind randomblob to the actual extension namespace without exposing
 // tables from that namespace to application queries.
 func databaseShims(ctx context.Context, q querier) ([]schemaItem, error) {
@@ -352,7 +359,118 @@ func databaseShims(ctx context.Context, q querier) ([]schemaItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	randomBlob := functionItem("randomblob(integer)", `CREATE OR REPLACE FUNCTION randomblob(length integer)
+	randomBlob := functionItem(randomBlobSignature, `CREATE OR REPLACE FUNCTION randomblob(length integer)
 		RETURNS bytea LANGUAGE SQL VOLATILE RETURN `+namespace+`.gen_random_bytes(length)`)
 	return append([]schemaItem{randomBlob}, functionShims...), nil
+}
+
+// TransferShimOwnership gives owner the existing shim functions and operators
+// in the current schema of dbName. The connecting role must own the objects
+// and be able to SET ROLE to owner. No database or shims are created.
+func TransferShimOwnership(ctx context.Context, connString, dbName, owner string) error {
+	if !validPGIdentifier(owner) {
+		return errors.New("pgpb: owner must be 1 to 63 UTF-8 bytes without NUL")
+	}
+	if !validPGIdentifier(dbName) {
+		return errors.New("pgpb: dbName must be 1 to 63 UTF-8 bytes without NUL")
+	}
+
+	// Parsing and connection errors can contain credentials. Reject malformed
+	// query parameters instead of silently losing a search_path option.
+	u, err := url.Parse(connString)
+	if err != nil || u.Host == "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		return errors.New("pgpb: connString must be a PostgreSQL URL")
+	}
+	if _, err := url.ParseQuery(u.RawQuery); err != nil {
+		return errors.New("pgpb: invalid connString query")
+	}
+	cfg, err := pgx.ParseConfig(connString)
+	if err != nil {
+		return errors.New("pgpb: invalid connString options")
+	}
+	cfg.Database = dbName
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "3D000" {
+			return errors.New("pgpb: dbName does not exist")
+		}
+		return errors.New("pgpb: cannot connect using connString and dbName")
+	}
+	defer conn.Close(context.Background())
+
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		var schema string
+		if err := tx.QueryRow(ctx, "SELECT coalesce(current_schema(), '')").Scan(&schema); err != nil {
+			return err
+		}
+		if schema == "" {
+			return errors.New("pgpb: connString search_path has no accessible schema")
+		}
+		// BootstrapFunctions and BootstrapFunctionsTx use the database lock,
+		// while WithSchema installs the shims under a schema-specific lock.
+		for _, id := range []int64{bootstrapLockID, bootstrapLockID ^ hashJobID(schema)} {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", id); err != nil {
+				return err
+			}
+		}
+
+		var role uint32
+		err := tx.QueryRow(ctx, "SELECT oid FROM pg_roles WHERE rolname = $1", owner).Scan(&role)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("pgpb: owner role %q does not exist", owner)
+		}
+		if err != nil {
+			return err
+		}
+		return transferShims(ctx, tx, schema, owner, role)
+	})
+}
+
+func transferShims(ctx context.Context, tx pgx.Tx, schema, owner string, role uint32) error {
+	// randomblob's definition depends on the pgcrypto namespace. Its
+	// signature is fixed even in a database without the extension.
+	functions := []string{randomBlobSignature}
+	var operators []string
+	for _, item := range functionShims {
+		if item.functionSignature != "" {
+			functions = append(functions, item.functionSignature)
+		}
+		if item.operatorSignature != "" {
+			operators = append(operators, item.operatorSignature)
+		}
+	}
+
+	// Resolve exact overloads in this schema only. The signatures used for
+	// ALTER come from the bootstrap definitions, never from catalog text.
+	prefix := quoteIdent(schema) + "."
+	err := tx.QueryRow(ctx, `
+		SELECT ARRAY(
+			SELECT sig FROM unnest($1::text[]) AS s(sig)
+			JOIN pg_proc p ON p.oid = to_regprocedure($3 || sig)
+			JOIN pg_namespace n ON n.oid = p.pronamespace
+			WHERE n.nspname = current_schema() AND p.prokind = 'f' AND p.proowner <> $4
+		), ARRAY(
+			SELECT sig FROM unnest($2::text[]) AS s(sig)
+			JOIN pg_operator o ON o.oid = to_regoperator($3 || sig)
+			JOIN pg_namespace n ON n.oid = o.oprnamespace
+			WHERE n.nspname = current_schema() AND o.oprowner <> $4
+		)`, functions, operators, prefix, role).Scan(&functions, &operators)
+	if err != nil {
+		return fmt.Errorf("pgpb: look up shim owners: %w", err)
+	}
+	for _, sig := range functions {
+		if _, err := tx.Exec(ctx, "ALTER FUNCTION "+prefix+sig+" OWNER TO "+quoteIdent(owner)); err != nil {
+			return fmt.Errorf("pgpb: transfer function %s: %w", sig, err)
+		}
+	}
+	for _, sig := range operators {
+		if _, err := tx.Exec(ctx, "ALTER OPERATOR "+prefix+sig+" OWNER TO "+quoteIdent(owner)); err != nil {
+			return fmt.Errorf("pgpb: transfer operator %s: %w", sig, err)
+		}
+	}
+	return nil
 }

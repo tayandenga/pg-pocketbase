@@ -20,6 +20,10 @@ type schemaItem struct {
 	name    string
 	present func(ctx context.Context, q querier) (bool, error)
 	apply   func(ctx context.Context, tx *sql.Tx) error
+
+	// Only functions and operators installed by bootstrap are transferable.
+	functionSignature string
+	operatorSignature string
 }
 
 type querier interface {
@@ -132,7 +136,8 @@ func quoteIdent(name string) string {
 func functionItem(signature, definition string) schemaItem {
 	marker := definitionMarker(definition)
 	return schemaItem{
-		name: "function " + signature,
+		name:              "function " + signature,
+		functionSignature: signature,
 		present: exists(
 			`SELECT coalesce(obj_description(to_regprocedure($1), 'pg_proc'), '') = $2`,
 			signature, marker,

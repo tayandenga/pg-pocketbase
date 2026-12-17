@@ -18,11 +18,15 @@ func WithSchema(name string) Option {
 	return func(c *pgConfig) { c.schema, c.schemaSet = name, true }
 }
 
+func validPGIdentifier(name string) bool {
+	return len(name) > 0 && len(name) <= 63 && utf8.ValidString(name) && !strings.ContainsRune(name, 0)
+}
+
 func (c pgConfig) schemaURL(raw string) (string, error) {
 	if c.schema == "" && !c.schemaSet {
 		return raw, nil
 	}
-	if len(c.schema) == 0 || len(c.schema) > 63 || !utf8.ValidString(c.schema) || strings.ContainsRune(c.schema, 0) {
+	if !validPGIdentifier(c.schema) {
 		return "", errors.New("pgpb: schema must be 1 to 63 UTF-8 bytes without NUL")
 	}
 	u, err := url.Parse(raw)
